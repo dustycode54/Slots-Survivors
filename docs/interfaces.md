@@ -130,6 +130,9 @@ These ids are already used by `stats_for_run` in `src/slot_machine.py`, so they 
 | `UI(surface)` | Holds the current screen and draws it |
 | `UI.sync_with_game_state(state)` | Shows the screen that matches a `SlotGame.State` value |
 | `UI.set_screen(name)` | Shows a screen by name (`"title"`, `"playing"`, `"upgrade"`, `"game_over"`) |
+| `UI.set_spin_result(results)` | Shows a spin result (list of 3 symbol names) on the reels |
+| `UI.set_player_stats(stats)` | Shows a `SlotGame.PlayerStats` dictionary in the HUD. Raises `ValueError` if a key is missing |
+| `LEVER_RECT` | The lever's clickable area (a module constant, not on `UI`) |
 | `UI.draw()` | Draws the current screen (call `pygame.display.flip()` afterwards) |
 
 Input (T3.4, Proposed): the UI **reports** what was clicked, for example `"start"`, `"pull"`, `"restart"`, `"quit"` or `("pick_upgrade", id)`, and the main loop decides what happens. The UI never changes game state itself.
@@ -145,6 +148,7 @@ offers = []
 # player pulls the lever while State == "In Round"
 results, points = play_spin(game.OwnedUpgrades)
 game.PullLever(points)
+ui.set_spin_result(results)
 
 # State became "Pick Upgrade"
 offers = get_upgrade_offers(game.OwnedUpgrades)
@@ -155,6 +159,7 @@ if picked["id"] == "extra_pull":
 game.NextRound()
 
 # every frame
+ui.set_player_stats(game.PlayerStats)
 ui.sync_with_game_state(game.State)
 ui.draw()
 ```

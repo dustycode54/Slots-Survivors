@@ -44,6 +44,11 @@ TRAY_COLOR = (90, 15, 25)
 LEVER_METAL_COLOR = (170, 170, 180)
 LEVER_KNOB_COLOR = (220, 30, 40)
 
+HUD_BOX_COLOR = (35, 35, 50)
+HUD_BORDER_COLOR = (70, 70, 90)
+SUCCESS_COLOR = (80, 200, 110)
+PROGRESS_BACK_COLOR = (40, 8, 14)
+
 # ---------------------------------------------------------------------------
 # Slot machine layout (T3.2)
 #
@@ -70,6 +75,48 @@ LEVER_RECT = pygame.Rect(620, 165, 60, 210)
 
 # Shown on the reels until the game passes in a real spin result
 PLACEHOLDER_SPIN_RESULT = ["seven", "seven", "cherry"]
+
+# ---------------------------------------------------------------------------
+# HUD layout (T3.3)
+# ---------------------------------------------------------------------------
+
+HUD_BOX_WIDTH = 170
+HUD_BOX_HEIGHT = 90
+HUD_BOX_GAP = 20
+HUD_TOP = 25
+
+# Progress toward the quota is drawn inside the machine's payout tray
+QUOTA_BAR_RECT = TRAY_RECT.inflate(-20, -16)
+
+# The PlayerStats keys the HUD reads (from SlotGame in src/game_state.py)
+HUD_STAT_KEYS = ("Round", "Pulls Allowed", "Pulls Left", "Round Points", "Total Points", "Target Score")
+
+# Shown until the game passes in real stats: partway through round 2
+PLACEHOLDER_PLAYER_STATS = {
+    "Round": 2,
+    "Pulls Allowed": 3,
+    "Pulls Left": 2,
+    "Round Points": 85,
+    "Total Points": 235,
+    "Target Score": 150,
+}
+
+
+def hud_box_rects(num_boxes=4, window_width=WINDOW_WIDTH):
+    """Return the Rects for the HUD stat boxes, centered across the top."""
+    total_width = num_boxes * HUD_BOX_WIDTH + (num_boxes - 1) * HUD_BOX_GAP
+    start_x = (window_width - total_width) // 2
+    return [
+        pygame.Rect(start_x + i * (HUD_BOX_WIDTH + HUD_BOX_GAP), HUD_TOP, HUD_BOX_WIDTH, HUD_BOX_HEIGHT)
+        for i in range(num_boxes)
+    ]
+
+
+def quota_progress(round_points, target_score):
+    """How full the quota bar is, from 0.0 (nothing) to 1.0 (quota met)."""
+    if target_score <= 0:
+        return 1.0
+    return max(0.0, min(1.0, round_points / target_score))
 
 
 def reel_rects(num_reels=NUM_REELS):
@@ -215,9 +262,14 @@ class UI:
         self.marquee_font = pygame.font.Font(None, 40)
         self.symbol_font = pygame.font.Font(None, 110)
         self.label_font = pygame.font.Font(None, 20)
+        self.hud_label_font = pygame.font.Font(None, 22)
+        self.hud_value_font = pygame.font.Font(None, 46)
 
         # The symbols currently showing on the reels
         self.spin_result = list(PLACEHOLDER_SPIN_RESULT)
+
+        # The stats the HUD shows (same shape as SlotGame.PlayerStats)
+        self.player_stats = dict(PLACEHOLDER_PLAYER_STATS)
 
         # Each screen name maps to the method that draws it
         self.draw_functions = {
@@ -247,6 +299,13 @@ class UI:
             raise ValueError(f"A spin result needs {NUM_REELS} symbols, got {len(results)}")
         self.spin_result = list(results)
 
+    def set_player_stats(self, player_stats):
+        """Show a SlotGame.PlayerStats dictionary in the HUD."""
+        missing = [key for key in HUD_STAT_KEYS if key not in player_stats]
+        if missing:
+            raise ValueError(f"player_stats is missing: {', '.join(missing)}")
+        self.player_stats = dict(player_stats)
+
     # ----- drawing ----------------------------------------------------------
 
     def draw(self):
@@ -270,6 +329,51 @@ class UI:
 
     def draw_playing(self):
         self.draw_machine()
+        self.draw_hud()
+
+    # ----- HUD (T3.3) -------------------------------------------------------
+
+    def draw_hud(self):
+        """Draw the round, pulls left, score and quota, plus the quota bar."""
+        stats = self.player_stats
+        quota_met = stats["Round Points"] >= stats["Target Score"]
+        last_pull = stats["Pulls Left"] <= 1
+
+        boxes = [
+            ("ROUND", str(stats["Round"]), TEXT_COLOR),
+            ("PULLS LEFT", f"{stats['Pulls Left']} / {stats['Pulls Allowed']}",
+             DANGER_COLOR if last_pull and not quota_met else TEXT_COLOR),
+            ("SCORE", str(stats["Round Points"]), SUCCESS_COLOR if quota_met else TEXT_COLOR),
+            ("QUOTA", str(stats["Target Score"]), ACCENT_COLOR),
+        ]
+        for (label, value, value_color), rect in zip(boxes, hud_box_rects(len(boxes))):
+            self.draw_stat_box(rect, label, value, value_color)
+
+        self.draw_quota_bar(stats["Round Points"], stats["Target Score"])
+
+    def draw_stat_box(self, rect, label, value, value_color):
+        pygame.draw.rect(self.surface, HUD_BOX_COLOR, rect, border_radius=12)
+        pygame.draw.rect(self.surface, HUD_BORDER_COLOR, rect, 2, border_radius=12)
+        self.draw_text(label, self.hud_label_font, HINT_COLOR, (rect.centerx, rect.top + 22))
+        self.draw_text(value, self.hud_value_font, value_color, (rect.centerx, rect.top + 58))
+
+    def draw_quota_bar(self, round_points, target_score):
+        """Fill a bar in the payout tray showing how close the score is to the quota."""
+        progress = quota_progress(round_points, target_score)
+        pygame.draw.rect(self.surface, PROGRESS_BACK_COLOR, QUOTA_BAR_RECT, border_radius=8)
+        if progress > 0:
+            filled = QUOTA_BAR_RECT.copy()
+            filled.width = max(16, int(QUOTA_BAR_RECT.width * progress))
+            color = SUCCESS_COLOR if progress >= 1 else ACCENT_COLOR
+            pygame.draw.rect(self.surface, color, filled, border_radius=8)
+        pygame.draw.rect(self.surface, MACHINE_TRIM_COLOR, QUOTA_BAR_RECT, 2, border_radius=8)
+
+        text = f"{round_points} / {target_score}"
+        # Dark outline behind the text so it reads on both the empty and filled bar
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            self.draw_text(text, self.body_font, REEL_WINDOW_COLOR,
+                           (QUOTA_BAR_RECT.centerx + dx, QUOTA_BAR_RECT.centery + dy))
+        self.draw_text(text, self.body_font, TEXT_COLOR, QUOTA_BAR_RECT.center)
 
     # ----- slot machine (T3.2) ----------------------------------------------
 
@@ -336,6 +440,9 @@ class UI:
         center_x = self.surface.get_width() // 2
         self.draw_text("GAME OVER", self.title_font, DANGER_COLOR, (center_x, 220))
         self.draw_text("You missed the quota.", self.body_font, TEXT_COLOR, (center_x, 290))
+        stats = self.player_stats
+        self.draw_text(f"Reached round {stats['Round']} with {stats['Total Points']} total points",
+                       self.body_font, HINT_COLOR, (center_x, 325))
         self.draw_text("Restart   /   Quit", self.body_font, HINT_COLOR, (center_x, 400))
 
 

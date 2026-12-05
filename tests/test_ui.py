@@ -13,10 +13,14 @@ from src.ui import (
     BACKGROUND_COLOR,
     GAME_OVER_SCREEN,
     GAME_STATE_TO_SCREEN,
+    HUD_STAT_KEYS,
     LEVER_RECT,
     MACHINE_RECT,
     NUM_REELS,
+    PLACEHOLDER_PLAYER_STATS,
     PLACEHOLDER_SPIN_RESULT,
+    QUOTA_BAR_RECT,
+    SUCCESS_COLOR,
     PLAYING_SCREEN,
     REEL_FACE_COLOR,
     REEL_WINDOW_RECT,
@@ -28,6 +32,8 @@ from src.ui import (
     WINDOW_HEIGHT,
     WINDOW_WIDTH,
     create_window,
+    hud_box_rects,
+    quota_progress,
     reel_rects,
     screen_for_game_state,
 )
@@ -197,3 +203,84 @@ def test_draws_a_real_spin(ui):
     for _ in range(20):
         ui.set_spin_result(spin_reels())
         ui.draw()
+
+
+# ----- T3.3: HUD -----------------------------------------------------------
+
+def test_hud_reads_real_player_stats(ui):
+    # The HUD must understand Member 4's PlayerStats as-is
+    game = SlotGame()
+    game.Reset()
+    assert set(HUD_STAT_KEYS) <= set(game.PlayerStats)
+    ui.set_player_stats(game.PlayerStats)
+    assert ui.player_stats == game.PlayerStats
+
+
+def test_set_player_stats_keeps_a_copy(ui):
+    stats = dict(PLACEHOLDER_PLAYER_STATS)
+    ui.set_player_stats(stats)
+    stats["Round"] = 99
+    assert ui.player_stats["Round"] == PLACEHOLDER_PLAYER_STATS["Round"]
+
+
+def test_set_player_stats_rejects_missing_keys(ui):
+    stats = dict(PLACEHOLDER_PLAYER_STATS)
+    del stats["Pulls Left"]
+    with pytest.raises(ValueError, match="Pulls Left"):
+        ui.set_player_stats(stats)
+
+
+def test_hud_boxes_fit_above_the_machine():
+    window = pygame.Rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT)
+    rects = hud_box_rects()
+    assert len(rects) == 4
+    for rect in rects:
+        assert window.contains(rect)
+        assert rect.bottom < MACHINE_RECT.top
+    for left, right in zip(rects, rects[1:]):
+        assert left.right < right.left
+
+
+def test_quota_progress():
+    assert quota_progress(0, 100) == 0.0
+    assert quota_progress(50, 100) == 0.5
+    assert quota_progress(100, 100) == 1.0
+    assert quota_progress(250, 100) == 1.0  # never overfills
+    assert quota_progress(10, 0) == 1.0     # no divide-by-zero
+
+
+def test_quota_bar_turns_green_when_quota_met(ui):
+    ui.set_screen(PLAYING_SCREEN)
+    probe = (QUOTA_BAR_RECT.left + 6, QUOTA_BAR_RECT.centery)  # left end, clear of the text
+
+    ui.set_player_stats(dict(PLACEHOLDER_PLAYER_STATS, **{"Round Points": 50, "Target Score": 150}))
+    ui.draw()
+    assert tuple(ui.surface.get_at(probe))[:3] != SUCCESS_COLOR
+
+    ui.set_player_stats(dict(PLACEHOLDER_PLAYER_STATS, **{"Round Points": 150, "Target Score": 150}))
+    ui.draw()
+    assert tuple(ui.surface.get_at(probe))[:3] == SUCCESS_COLOR
+
+
+def test_hud_changes_when_stats_change(ui):
+    ui.set_screen(PLAYING_SCREEN)
+    ui.draw()
+    before = pygame.image.tobytes(ui.surface, "RGB")
+    ui.set_player_stats(dict(PLACEHOLDER_PLAYER_STATS, Round=7))
+    ui.draw()
+    assert pygame.image.tobytes(ui.surface, "RGB") != before
+
+
+def test_hud_draws_through_a_real_run(ui):
+    # Every state a real round passes through draws without crashing
+    from src.slot_machine import play_spin
+    game = SlotGame()
+    game.Reset()
+    while game.State == "In Round":
+        results, points = play_spin(game.OwnedUpgrades)
+        game.PullLever(points)
+        ui.set_spin_result(results)
+        ui.set_player_stats(game.PlayerStats)
+        ui.sync_with_game_state(game.State)
+        ui.draw()
+    assert ui.current_screen in (UPGRADE_SCREEN, GAME_OVER_SCREEN)
