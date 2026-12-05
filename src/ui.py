@@ -1,19 +1,18 @@
 # Slots Survivors
 # Member 3 - Pygame Graphics & UI
 #
-# T3.1: Window & screen switching.
-#
 # The UI keeps track of which screen is showing (title, gameplay, upgrade,
-# game over) and draws it. It does not run any game logic itself. The main
-# loop tells it which screen to show, either directly with set_screen() or by
-# passing along SlotGame.State with sync_with_game_state().
+# game over), draws it, and reports what the player clicked or pressed.
+# It does not run any game logic itself:
+#
+#   - The main loop tells it what to show: sync_with_game_state(),
+#     set_spin_result(), set_player_stats() and set_upgrade_offers().
+#   - handle_event(event) turns a pygame event into an action such as "pull"
+#     or ("pick_upgrade", "extra_pull"), and the main loop decides what to do.
 #
 # Try it on its own with:  python -m src.ui
-# (keys 1-4 switch screens, Space shows a random spin, Esc quits)
 
 import pygame
-
-from src.slot_machine import spin_reels  # only used by run_demo()
 
 # ---------------------------------------------------------------------------
 # Window settings
@@ -48,6 +47,12 @@ HUD_BOX_COLOR = (35, 35, 50)
 HUD_BORDER_COLOR = (70, 70, 90)
 SUCCESS_COLOR = (80, 200, 110)
 PROGRESS_BACK_COLOR = (40, 8, 14)
+
+BUTTON_COLOR = (45, 45, 65)
+BUTTON_HOVER_COLOR = (70, 70, 100)
+CARD_COLOR = HUD_BOX_COLOR
+CARD_HOVER_COLOR = (50, 50, 72)
+LEVER_KNOB_HOVER_COLOR = (255, 70, 80)
 
 # ---------------------------------------------------------------------------
 # Slot machine layout (T3.2)
@@ -117,6 +122,86 @@ def quota_progress(round_points, target_score):
     if target_score <= 0:
         return 1.0
     return max(0.0, min(1.0, round_points / target_score))
+
+
+# ---------------------------------------------------------------------------
+# Input: actions, buttons and upgrade cards (T3.4)
+# ---------------------------------------------------------------------------
+
+# What handle_event() can report. Picking an upgrade is reported as a tuple:
+# (PICK_UPGRADE_ACTION, upgrade_id)
+START_ACTION = "start"
+PULL_ACTION = "pull"
+RESTART_ACTION = "restart"
+QUIT_ACTION = "quit"
+CONTINUE_ACTION = "continue"   # leave the upgrade screen when no upgrades are left
+PICK_UPGRADE_ACTION = "pick_upgrade"
+
+
+def centered_rect(width, height, center):
+    rect = pygame.Rect(0, 0, width, height)
+    rect.center = center
+    return rect
+
+
+BUTTON_WIDTH = 220
+BUTTON_HEIGHT = 60
+
+START_BUTTON_RECT = centered_rect(BUTTON_WIDTH, BUTTON_HEIGHT, (WINDOW_WIDTH // 2, 390))
+TITLE_QUIT_BUTTON_RECT = centered_rect(BUTTON_WIDTH, BUTTON_HEIGHT, (WINDOW_WIDTH // 2, 470))
+RESTART_BUTTON_RECT = centered_rect(BUTTON_WIDTH, BUTTON_HEIGHT, (WINDOW_WIDTH // 2 - 130, 420))
+GAME_OVER_QUIT_BUTTON_RECT = centered_rect(BUTTON_WIDTH, BUTTON_HEIGHT, (WINDOW_WIDTH // 2 + 130, 420))
+CONTINUE_BUTTON_RECT = centered_rect(BUTTON_WIDTH, BUTTON_HEIGHT, (WINDOW_WIDTH // 2, 380))
+
+BUTTON_LABELS = {
+    START_ACTION: "START",
+    RESTART_ACTION: "RESTART",
+    QUIT_ACTION: "QUIT",
+    CONTINUE_ACTION: "CONTINUE",
+}
+
+MAX_UPGRADE_CARDS = 3
+UPGRADE_CARD_WIDTH = 220
+UPGRADE_CARD_HEIGHT = 270
+UPGRADE_CARD_GAP = 30
+UPGRADE_CARD_TOP = 165
+
+# The keys an upgrade dictionary needs for the UI to draw it (see docs/interfaces.md)
+UPGRADE_KEYS = ("id", "name", "description")
+
+# Shown until the game passes in real offers from src/upgrades.py
+PLACEHOLDER_UPGRADE_OFFERS = [
+    {"id": "extra_pull", "name": "Extra Pull", "description": "+1 pull every round", "requires": []},
+    {"id": "lucky_sevens", "name": "Lucky Sevens", "description": "7s score double", "requires": []},
+    {"id": "diamond_mine", "name": "Diamond Mine", "description": "Diamonds appear more often", "requires": []},
+]
+
+
+def upgrade_card_rects(num_cards):
+    """Return one Rect per upgrade card, centered across the screen."""
+    total_width = num_cards * UPGRADE_CARD_WIDTH + (num_cards - 1) * UPGRADE_CARD_GAP
+    start_x = (WINDOW_WIDTH - total_width) // 2
+    return [
+        pygame.Rect(start_x + i * (UPGRADE_CARD_WIDTH + UPGRADE_CARD_GAP), UPGRADE_CARD_TOP,
+                    UPGRADE_CARD_WIDTH, UPGRADE_CARD_HEIGHT)
+        for i in range(num_cards)
+    ]
+
+
+def wrap_text(text, font, max_width):
+    """Split text into lines that each fit within max_width pixels."""
+    lines = []
+    current = ""
+    for word in text.split():
+        candidate = f"{current} {word}" if current else word
+        if current and font.size(candidate)[0] > max_width:
+            lines.append(current)
+            current = word
+        else:
+            current = candidate
+    if current:
+        lines.append(current)
+    return lines
 
 
 def reel_rects(num_reels=NUM_REELS):
@@ -264,12 +349,20 @@ class UI:
         self.label_font = pygame.font.Font(None, 20)
         self.hud_label_font = pygame.font.Font(None, 22)
         self.hud_value_font = pygame.font.Font(None, 46)
+        self.button_font = pygame.font.Font(None, 36)
+        self.card_title_font = pygame.font.Font(None, 34)
 
         # The symbols currently showing on the reels
         self.spin_result = list(PLACEHOLDER_SPIN_RESULT)
 
         # The stats the HUD shows (same shape as SlotGame.PlayerStats)
         self.player_stats = dict(PLACEHOLDER_PLAYER_STATS)
+
+        # The upgrades offered on the upgrade screen
+        self.upgrade_offers = [dict(offer) for offer in PLACEHOLDER_UPGRADE_OFFERS]
+
+        # Last known mouse position, used to highlight what's under the cursor
+        self.mouse_pos = (-1, -1)
 
         # Each screen name maps to the method that draws it
         self.draw_functions = {
@@ -306,6 +399,94 @@ class UI:
             raise ValueError(f"player_stats is missing: {', '.join(missing)}")
         self.player_stats = dict(player_stats)
 
+    def set_upgrade_offers(self, offers):
+        """Show a list of upgrade dictionaries (at most MAX_UPGRADE_CARDS) as cards.
+
+        An empty list is allowed: the screen then shows a Continue button.
+        """
+        if len(offers) > MAX_UPGRADE_CARDS:
+            raise ValueError(f"At most {MAX_UPGRADE_CARDS} upgrade offers fit, got {len(offers)}")
+        for offer in offers:
+            missing = [key for key in UPGRADE_KEYS if key not in offer]
+            if missing:
+                raise ValueError(f"Upgrade offer is missing: {', '.join(missing)}")
+        self.upgrade_offers = [dict(offer) for offer in offers]
+
+    # ----- input (T3.4) -----------------------------------------------------
+
+    def clickables(self):
+        """Return (Rect, action) pairs for everything clickable on the current screen."""
+        if self.current_screen == TITLE_SCREEN:
+            return [(START_BUTTON_RECT, START_ACTION), (TITLE_QUIT_BUTTON_RECT, QUIT_ACTION)]
+        if self.current_screen == PLAYING_SCREEN:
+            return [(LEVER_RECT, PULL_ACTION)]
+        if self.current_screen == UPGRADE_SCREEN:
+            if not self.upgrade_offers:
+                return [(CONTINUE_BUTTON_RECT, CONTINUE_ACTION)]
+            return [
+                (rect, (PICK_UPGRADE_ACTION, offer["id"]))
+                for offer, rect in zip(self.upgrade_offers, upgrade_card_rects(len(self.upgrade_offers)))
+            ]
+        if self.current_screen == GAME_OVER_SCREEN:
+            return [(RESTART_BUTTON_RECT, RESTART_ACTION), (GAME_OVER_QUIT_BUTTON_RECT, QUIT_ACTION)]
+        return []
+
+    def handle_event(self, event):
+        """Turn a pygame event into an action for the main loop, or None.
+
+        Mouse: left-click a button, card or the lever.
+        Keys:  Space pulls the lever, Enter starts / restarts / continues,
+               1-3 pick an upgrade card, R restarts, Esc quits.
+        Closing the window also reports QUIT_ACTION.
+        """
+        if event.type == pygame.QUIT:
+            return QUIT_ACTION
+
+        if event.type == pygame.MOUSEMOTION:
+            self.mouse_pos = event.pos
+            return None
+
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            self.mouse_pos = event.pos
+            for rect, action in self.clickables():
+                if rect.collidepoint(event.pos):
+                    return action
+            return None
+
+        if event.type == pygame.KEYDOWN:
+            return self.action_for_key(event.key)
+
+        return None
+
+    def action_for_key(self, key):
+        enter_keys = (pygame.K_RETURN, pygame.K_KP_ENTER)
+
+        if key == pygame.K_ESCAPE:
+            return QUIT_ACTION
+
+        if self.current_screen == TITLE_SCREEN and key in enter_keys + (pygame.K_SPACE,):
+            return START_ACTION
+
+        if self.current_screen == PLAYING_SCREEN and key == pygame.K_SPACE:
+            return PULL_ACTION
+
+        if self.current_screen == UPGRADE_SCREEN:
+            if not self.upgrade_offers and key in enter_keys:
+                return CONTINUE_ACTION
+            number_keys = (pygame.K_1, pygame.K_2, pygame.K_3)
+            if key in number_keys:
+                index = number_keys.index(key)
+                if index < len(self.upgrade_offers):
+                    return (PICK_UPGRADE_ACTION, self.upgrade_offers[index]["id"])
+
+        if self.current_screen == GAME_OVER_SCREEN and key in enter_keys + (pygame.K_r,):
+            return RESTART_ACTION
+
+        return None
+
+    def is_hovered(self, rect):
+        return rect.collidepoint(self.mouse_pos)
+
     # ----- drawing ----------------------------------------------------------
 
     def draw(self):
@@ -318,18 +499,29 @@ class UI:
         label = font.render(text, True, color)
         self.surface.blit(label, label.get_rect(center=center))
 
-    # The title, upgrade and game over screens are still placeholders. T3.3
-    # and T3.4 add the HUD, buttons and upgrade cards.
+    def draw_button(self, rect, action):
+        hovered = self.is_hovered(rect)
+        pygame.draw.rect(self.surface, BUTTON_HOVER_COLOR if hovered else BUTTON_COLOR, rect, border_radius=12)
+        pygame.draw.rect(self.surface, ACCENT_COLOR if hovered else HUD_BORDER_COLOR, rect, 3, border_radius=12)
+        self.draw_text(BUTTON_LABELS[action], self.button_font, TEXT_COLOR, rect.center)
+
+    def draw_buttons(self):
+        for rect, action in self.clickables():
+            self.draw_button(rect, action)
 
     def draw_title(self):
         center_x = self.surface.get_width() // 2
-        self.draw_text("SLOTS SURVIVORS", self.title_font, ACCENT_COLOR, (center_x, 220))
-        self.draw_text("Hit the quota. Survive the round.", self.body_font, TEXT_COLOR, (center_x, 290))
-        self.draw_text("Start", self.body_font, HINT_COLOR, (center_x, 400))
+        self.draw_text("SLOTS SURVIVORS", self.title_font, ACCENT_COLOR, (center_x, 200))
+        self.draw_text("Hit the quota. Survive the round.", self.body_font, TEXT_COLOR, (center_x, 270))
+        self.draw_buttons()
+        self.draw_text("Press Enter to start", self.label_font, HINT_COLOR, (center_x, 550))
 
     def draw_playing(self):
         self.draw_machine()
         self.draw_hud()
+        if self.player_stats["Pulls Left"] > 0:
+            center_x = self.surface.get_width() // 2
+            self.draw_text("Click the lever or press SPACE to pull", self.label_font, HINT_COLOR, (center_x, 560))
 
     # ----- HUD (T3.3) -------------------------------------------------------
 
@@ -426,55 +618,107 @@ class UI:
         pygame.draw.line(self.surface, LEVER_METAL_COLOR, LEVER_PIVOT, LEVER_TOP, 10)
         pygame.draw.circle(self.surface, (120, 120, 130), LEVER_PIVOT, 14)
         knob_center = (LEVER_TOP[0], LEVER_TOP[1] - 10)
-        pygame.draw.circle(self.surface, LEVER_KNOB_COLOR, knob_center, LEVER_KNOB_RADIUS)
+        knob_color = LEVER_KNOB_HOVER_COLOR if self.is_hovered(LEVER_RECT) else LEVER_KNOB_COLOR
+        pygame.draw.circle(self.surface, knob_color, knob_center, LEVER_KNOB_RADIUS)
         # Small highlight so the knob looks round
         pygame.draw.circle(self.surface, (255, 120, 120), (knob_center[0] - 6, knob_center[1] - 6), 5)
 
     def draw_upgrade(self):
         center_x = self.surface.get_width() // 2
-        self.draw_text("Round Survived!", self.heading_font, ACCENT_COLOR, (center_x, 80))
-        self.draw_text("Pick an upgrade", self.body_font, TEXT_COLOR, (center_x, 130))
-        self.draw_text("(upgrade cards go here)", self.body_font, HINT_COLOR, (center_x, 300))
+        stats = self.player_stats
+        self.draw_text(f"Round {stats['Round']} Survived!", self.heading_font, ACCENT_COLOR, (center_x, 70))
+        self.draw_text(f"You scored {stats['Round Points']} (quota {stats['Target Score']})",
+                       self.body_font, TEXT_COLOR, (center_x, 120))
+
+        if not self.upgrade_offers:
+            self.draw_text("No upgrades left to unlock.", self.body_font, HINT_COLOR, (center_x, 290))
+            self.draw_buttons()
+            return
+
+        for number, (offer, rect) in enumerate(
+                zip(self.upgrade_offers, upgrade_card_rects(len(self.upgrade_offers))), start=1):
+            self.draw_upgrade_card(offer, rect, number)
+        self.draw_text(f"Click a card or press 1-{len(self.upgrade_offers)} to pick an upgrade",
+                       self.label_font, HINT_COLOR, (center_x, 480))
+
+    def draw_upgrade_card(self, offer, rect, number):
+        hovered = self.is_hovered(rect)
+        pygame.draw.rect(self.surface, CARD_HOVER_COLOR if hovered else CARD_COLOR, rect, border_radius=14)
+        pygame.draw.rect(self.surface, ACCENT_COLOR if hovered else HUD_BORDER_COLOR, rect, 3, border_radius=14)
+
+        # Key number badge in the top-left corner
+        badge = (rect.left + 26, rect.top + 26)
+        pygame.draw.circle(self.surface, ACCENT_COLOR, badge, 15)
+        self.draw_text(str(number), self.hud_label_font, REEL_WINDOW_COLOR, badge)
+
+        text_width = rect.width - 30
+        y = rect.top + 75
+        for line in wrap_text(offer["name"], self.card_title_font, text_width):
+            self.draw_text(line, self.card_title_font, ACCENT_COLOR, (rect.centerx, y))
+            y += self.card_title_font.get_linesize()
+        y += 20
+        for line in wrap_text(offer["description"], self.body_font, text_width):
+            self.draw_text(line, self.body_font, TEXT_COLOR, (rect.centerx, y))
+            y += self.body_font.get_linesize()
 
     def draw_game_over(self):
         center_x = self.surface.get_width() // 2
-        self.draw_text("GAME OVER", self.title_font, DANGER_COLOR, (center_x, 220))
-        self.draw_text("You missed the quota.", self.body_font, TEXT_COLOR, (center_x, 290))
+        self.draw_text("GAME OVER", self.title_font, DANGER_COLOR, (center_x, 200))
+        self.draw_text("You missed the quota.", self.body_font, TEXT_COLOR, (center_x, 270))
         stats = self.player_stats
         self.draw_text(f"Reached round {stats['Round']} with {stats['Total Points']} total points",
-                       self.body_font, HINT_COLOR, (center_x, 325))
-        self.draw_text("Restart   /   Quit", self.body_font, HINT_COLOR, (center_x, 400))
-
-
-# Number keys used by the demo below to jump between screens
-DEBUG_SCREEN_KEYS = {
-    pygame.K_1: TITLE_SCREEN,
-    pygame.K_2: PLAYING_SCREEN,
-    pygame.K_3: UPGRADE_SCREEN,
-    pygame.K_4: GAME_OVER_SCREEN,
-}
+                       self.body_font, HINT_COLOR, (center_x, 305))
+        self.draw_buttons()
+        self.draw_text("Press Enter to restart or Esc to quit", self.label_font, HINT_COLOR, (center_x, 550))
 
 
 def run_demo():
-    """Open the window and flip between screens with keys 1-4."""
+    """Click through every screen using the real game state and slot machine.
+
+    Upgrade offers are fake until src/upgrades.py exists. This also shows
+    how the main loop (T5.1) can use the UI.
+    """
+    from src.game_state import SlotGame
+    from src.slot_machine import play_spin
+
     window = create_window()
     ui = UI(window)
     clock = pygame.time.Clock()
+    game = SlotGame()
     running = True
 
     while running:
         for event in pygame.event.get():
-            if event.type == pygame.QUIT:
-                running = False
-            elif event.type == pygame.KEYDOWN:
-                if event.key == pygame.K_ESCAPE:
-                    running = False
-                elif event.key in DEBUG_SCREEN_KEYS:
-                    ui.set_screen(DEBUG_SCREEN_KEYS[event.key])
-                elif event.key == pygame.K_SPACE:
-                    # Show a random spin so every symbol can be checked
-                    ui.set_spin_result(spin_reels())
+            action = ui.handle_event(event)
 
+            if action == QUIT_ACTION:
+                running = False
+
+            elif action in (START_ACTION, RESTART_ACTION):
+                game.Reset()
+                ui.set_spin_result(PLACEHOLDER_SPIN_RESULT)
+
+            elif action == PULL_ACTION and game.State == "In Round":
+                results, points = play_spin(game.OwnedUpgrades)
+                game.PullLever(points)
+                ui.set_spin_result(results)
+                if game.State == "Pick Upgrade":
+                    # Fake offers: the placeholder upgrades the player doesn't own yet
+                    offers = [o for o in PLACEHOLDER_UPGRADE_OFFERS if o["id"] not in game.OwnedUpgrades]
+                    ui.set_upgrade_offers(offers)
+
+            elif isinstance(action, tuple) and action[0] == PICK_UPGRADE_ACTION:
+                upgrade_id = action[1]
+                game.OwnedUpgrades.add(upgrade_id)
+                if upgrade_id == "extra_pull":
+                    game.PlayerStats["Pulls Allowed"] += 1
+                game.NextRound()
+
+            elif action == CONTINUE_ACTION:
+                game.NextRound()
+
+        ui.set_player_stats(game.PlayerStats)
+        ui.sync_with_game_state(game.State)
         ui.draw()
         pygame.display.flip()
         clock.tick(FPS)

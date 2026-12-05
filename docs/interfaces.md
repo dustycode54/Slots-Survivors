@@ -133,9 +133,25 @@ These ids are already used by `stats_for_run` in `src/slot_machine.py`, so they 
 | `UI.set_spin_result(results)` | Shows a spin result (list of 3 symbol names) on the reels |
 | `UI.set_player_stats(stats)` | Shows a `SlotGame.PlayerStats` dictionary in the HUD. Raises `ValueError` if a key is missing |
 | `LEVER_RECT` | The lever's clickable area (a module constant, not on `UI`) |
+| `UI.set_upgrade_offers(offers)` | Shows up to 3 upgrade dictionaries as cards (needs `id`, `name`, `description`). An empty list shows a Continue button |
+| `UI.handle_event(event)` | Turns a pygame event into an action (below), or `None` |
 | `UI.draw()` | Draws the current screen (call `pygame.display.flip()` afterwards) |
 
-Input (T3.4, Proposed): the UI **reports** what was clicked, for example `"start"`, `"pull"`, `"restart"`, `"quit"` or `("pick_upgrade", id)`, and the main loop decides what happens. The UI never changes game state itself.
+### UI actions
+The UI only **reports** what the player did. The main loop decides what happens, and the UI never changes game state itself.
+
+| Action | Screen | Mouse | Keys |
+| ------ | ------ | ----- | ---- |
+| `"start"` | title | Start button | Enter, Space |
+| `"pull"` | playing | the lever | Space |
+| `("pick_upgrade", id)` | upgrade | an upgrade card | 1, 2, 3 |
+| `"continue"` | upgrade, only when no offers are left | Continue button | Enter |
+| `"restart"` | game over | Restart button | Enter, R |
+| `"quit"` | any | Quit button, closing the window | Esc |
+
+The names are also constants in `src/ui.py` (`START_ACTION`, `PULL_ACTION`, `PICK_UPGRADE_ACTION`, …).
+
+`python -m src.ui` runs a playable demo that wires these actions to the real `SlotGame` and `play_spin` with fake upgrade offers. It can be used as a starting point for the T5.1 main loop.
 
 ---
 
@@ -152,9 +168,10 @@ ui.set_spin_result(results)
 
 # State became "Pick Upgrade"
 offers = get_upgrade_offers(game.OwnedUpgrades)
-# ...player picks one...
-game.OwnedUpgrades.add(picked["id"])
-if picked["id"] == "extra_pull":
+ui.set_upgrade_offers(offers)
+# ...player picks one: ui.handle_event() returns ("pick_upgrade", upgrade_id)...
+game.OwnedUpgrades.add(upgrade_id)
+if upgrade_id == "extra_pull":
     game.PlayerStats["Pulls Allowed"] += 1
 game.NextRound()
 
@@ -170,5 +187,5 @@ ui.draw()
 
 - [ ] **Member 2:** upgrade dictionary shape and the `upgrades.py` function names above
 - [ ] **Members 2 & 4:** who applies `extra_pull` (suggested: a small `SlotGame` method, e.g. `AddUpgrade(upgrade_id)`)
-- [ ] **Member 3:** the names the UI reports for clicks
+- [x] **Member 3:** the names the UI reports for clicks (see [UI actions](#ui-actions))
 - [ ] **Everyone:** OK with the existing naming styles (`SlotGame.PullLever` vs `play_spin`) staying as they are

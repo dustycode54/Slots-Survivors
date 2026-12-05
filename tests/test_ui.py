@@ -284,3 +284,192 @@ def test_hud_draws_through_a_real_run(ui):
         ui.sync_with_game_state(game.State)
         ui.draw()
     assert ui.current_screen in (UPGRADE_SCREEN, GAME_OVER_SCREEN)
+
+
+# ----- T3.4: input ---------------------------------------------------------
+
+from src.ui import (
+    CONTINUE_ACTION,
+    CONTINUE_BUTTON_RECT,
+    GAME_OVER_QUIT_BUTTON_RECT,
+    MAX_UPGRADE_CARDS,
+    PICK_UPGRADE_ACTION,
+    PLACEHOLDER_UPGRADE_OFFERS,
+    PULL_ACTION,
+    QUIT_ACTION,
+    RESTART_ACTION,
+    RESTART_BUTTON_RECT,
+    START_ACTION,
+    START_BUTTON_RECT,
+    TITLE_QUIT_BUTTON_RECT,
+    upgrade_card_rects,
+    wrap_text,
+)
+
+
+def click(pos, button=1):
+    return pygame.event.Event(pygame.MOUSEBUTTONDOWN, pos=pos, button=button)
+
+
+def key(k):
+    return pygame.event.Event(pygame.KEYDOWN, key=k)
+
+
+def test_closing_window_reports_quit(ui):
+    for screen in SCREENS:
+        ui.set_screen(screen)
+        assert ui.handle_event(pygame.event.Event(pygame.QUIT)) == QUIT_ACTION
+        assert ui.handle_event(key(pygame.K_ESCAPE)) == QUIT_ACTION
+
+
+def test_title_screen_input(ui):
+    ui.set_screen(TITLE_SCREEN)
+    assert ui.handle_event(click(START_BUTTON_RECT.center)) == START_ACTION
+    assert ui.handle_event(click(TITLE_QUIT_BUTTON_RECT.center)) == QUIT_ACTION
+    assert ui.handle_event(key(pygame.K_RETURN)) == START_ACTION
+    assert ui.handle_event(click((5, 5))) is None  # empty space
+
+
+def test_lever_click_and_space_pull(ui):
+    ui.set_screen(PLAYING_SCREEN)
+    assert ui.handle_event(click(LEVER_RECT.center)) == PULL_ACTION
+    assert ui.handle_event(key(pygame.K_SPACE)) == PULL_ACTION
+    assert ui.handle_event(click(reel_rects()[0].center)) is None  # reels aren't buttons
+
+
+def test_only_left_click_counts(ui):
+    ui.set_screen(PLAYING_SCREEN)
+    assert ui.handle_event(click(LEVER_RECT.center, button=3)) is None
+
+
+def test_buttons_only_work_on_their_own_screen(ui):
+    ui.set_screen(PLAYING_SCREEN)
+    assert ui.handle_event(click(START_BUTTON_RECT.center)) is None
+    assert ui.handle_event(key(pygame.K_RETURN)) is None
+    ui.set_screen(TITLE_SCREEN)
+    assert ui.handle_event(click(LEVER_RECT.center)) is None
+
+
+def test_upgrade_cards_click_and_number_keys(ui):
+    ui.set_screen(UPGRADE_SCREEN)
+    ui.set_upgrade_offers(PLACEHOLDER_UPGRADE_OFFERS)
+    rects = upgrade_card_rects(len(PLACEHOLDER_UPGRADE_OFFERS))
+    number_keys = (pygame.K_1, pygame.K_2, pygame.K_3)
+    for offer, rect, number_key in zip(PLACEHOLDER_UPGRADE_OFFERS, rects, number_keys):
+        expected = (PICK_UPGRADE_ACTION, offer["id"])
+        assert ui.handle_event(click(rect.center)) == expected
+        assert ui.handle_event(key(number_key)) == expected
+
+
+def test_fewer_offers_than_cards(ui):
+    ui.set_screen(UPGRADE_SCREEN)
+    ui.set_upgrade_offers(PLACEHOLDER_UPGRADE_OFFERS[:1])
+    assert ui.handle_event(key(pygame.K_1)) == (PICK_UPGRADE_ACTION, PLACEHOLDER_UPGRADE_OFFERS[0]["id"])
+    assert ui.handle_event(key(pygame.K_2)) is None
+    ui.draw()
+
+
+def test_no_offers_shows_continue(ui):
+    ui.set_screen(UPGRADE_SCREEN)
+    ui.set_upgrade_offers([])
+    assert ui.handle_event(click(CONTINUE_BUTTON_RECT.center)) == CONTINUE_ACTION
+    assert ui.handle_event(key(pygame.K_RETURN)) == CONTINUE_ACTION
+    assert ui.handle_event(key(pygame.K_1)) is None
+    ui.draw()
+
+
+def test_set_upgrade_offers_validation(ui):
+    with pytest.raises(ValueError):
+        ui.set_upgrade_offers(PLACEHOLDER_UPGRADE_OFFERS * 2)  # too many to fit
+    with pytest.raises(ValueError, match="description"):
+        ui.set_upgrade_offers([{"id": "x", "name": "X"}])
+
+
+def test_upgrade_cards_fit_on_screen():
+    window = pygame.Rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT)
+    for count in range(1, MAX_UPGRADE_CARDS + 1):
+        rects = upgrade_card_rects(count)
+        for rect in rects:
+            assert window.contains(rect)
+        for left, right in zip(rects, rects[1:]):
+            assert left.right < right.left
+
+
+def test_game_over_input(ui):
+    ui.set_screen(GAME_OVER_SCREEN)
+    assert ui.handle_event(click(RESTART_BUTTON_RECT.center)) == RESTART_ACTION
+    assert ui.handle_event(click(GAME_OVER_QUIT_BUTTON_RECT.center)) == QUIT_ACTION
+    assert ui.handle_event(key(pygame.K_r)) == RESTART_ACTION
+    assert ui.handle_event(key(pygame.K_RETURN)) == RESTART_ACTION
+
+
+def test_buttons_on_a_screen_dont_overlap(ui):
+    for screen in SCREENS:
+        ui.set_screen(screen)
+        rects = [rect for rect, _ in ui.clickables()]
+        for i, a in enumerate(rects):
+            for b in rects[i + 1:]:
+                assert not a.colliderect(b), screen
+
+
+def test_hover_highlights_button(ui):
+    ui.set_screen(TITLE_SCREEN)
+    ui.draw()
+    before = pygame.image.tobytes(ui.surface.subsurface(START_BUTTON_RECT), "RGB")
+    ui.handle_event(pygame.event.Event(pygame.MOUSEMOTION, pos=START_BUTTON_RECT.center, rel=(0, 0), buttons=(0, 0, 0)))
+    ui.draw()
+    after = pygame.image.tobytes(ui.surface.subsurface(START_BUTTON_RECT), "RGB")
+    assert before != after
+
+
+def test_wrap_text(ui):
+    font = ui.body_font
+    lines = wrap_text("7s score triple instead of double, and appear slightly more often", font, 150)
+    assert len(lines) > 1
+    assert all(font.size(line)[0] <= 150 for line in lines)
+    assert " ".join(lines) == "7s score triple instead of double, and appear slightly more often"
+    assert wrap_text("", font, 150) == []
+
+
+def test_click_through_a_whole_run(ui):
+    # "Done when: you can click through every screen" - using the real
+    # SlotGame and slot machine, driven only by clicks the UI reports.
+    from src.slot_machine import play_spin
+    game = SlotGame()
+    seen = set()
+
+    def sync():
+        ui.set_player_stats(game.PlayerStats)
+        ui.sync_with_game_state(game.State)
+        ui.draw()
+        seen.add(ui.current_screen)
+
+    def do(action):
+        if action in (START_ACTION, RESTART_ACTION):
+            game.Reset()
+        elif action == PULL_ACTION:
+            results, points = play_spin(game.OwnedUpgrades)
+            game.PullLever(points)
+            ui.set_spin_result(results)
+        elif isinstance(action, tuple):
+            game.OwnedUpgrades.add(action[1])
+            game.NextRound()
+        sync()
+
+    sync()
+    do(ui.handle_event(click(START_BUTTON_RECT.center)))
+    # Round 1: rig the score so we pass, then make sure the next round fails
+    game.PlayerStats["Round Points"] = 1000
+    while ui.current_screen == PLAYING_SCREEN:
+        do(ui.handle_event(click(LEVER_RECT.center)))
+    assert ui.current_screen == UPGRADE_SCREEN
+    do(ui.handle_event(click(upgrade_card_rects(3)[0].center)))
+    assert ui.current_screen == PLAYING_SCREEN
+    game.PlayerStats["Target Score"] = 10**9
+    while ui.current_screen == PLAYING_SCREEN:
+        do(ui.handle_event(click(LEVER_RECT.center)))
+    assert ui.current_screen == GAME_OVER_SCREEN
+    do(ui.handle_event(click(RESTART_BUTTON_RECT.center)))
+    assert ui.current_screen == PLAYING_SCREEN
+    assert seen == set(SCREENS)
+    assert ui.handle_event(key(pygame.K_ESCAPE)) == QUIT_ACTION
