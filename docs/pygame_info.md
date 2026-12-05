@@ -261,10 +261,9 @@ def draw_reels(screen, results, font):
 lever_rect = pygame.Rect(600, 200, 40, 160)
 
 if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-    if lever_rect.collidepoint(event.pos) and player_stats["rolls_left"] > 0:
-        results = spin_reels()
-        player_stats["round_score"] += score_roll(results)
-        player_stats["rolls_left"] -= 1
+    if lever_rect.collidepoint(event.pos) and game.State == "In Round":
+        results, points = play_spin(game.OwnedUpgrades)
+        game.PullLever(points)   # adds the points and uses up one pull
 ```
 
 The space bar could also roll: `event.type == pygame.KEYDOWN and event.key == pygame.K_SPACE`.

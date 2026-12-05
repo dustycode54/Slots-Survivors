@@ -65,26 +65,30 @@ Start Run
 ### Quota
 - Each round has a target score that the player must reach.
 - The quota **goes up each round** so that upgrades become necessary to survive.
-- *Open question:* how the quota scales (linear, exponential, or hand-tuned per round).
+- **Decided:** the quota grows linearly, `100 + 50 × (round − 1)`: 100, 150, 200, … (see `SlotGame.SetTarget`). May be retuned in balancing (T6.1).
 
 ### Win / Lose Conditions
 - **Pass:** round score ≥ quota, so the player moves to the upgrade screen and then the next round.
 - **Fail:** round score < quota, so the run ends and the player can **Restart** or **Quit**.
-- *Open question:* is there a final round or "victory" state, or is the run endless and played for a high score?
+- **Decided:** the run is **endless** and played for the highest round / total points. There is no victory state.
 
 ---
 
 ## The Slot Machine
 
 ### Reels & Symbols
-- A row of reels (e.g. **3 reels**) that each land on one symbol.
+- A row of **3 reels** with a single payline. Each reel lands on one symbol.
 - Example symbols: 🍒 Cherry, 🍋 Lemon, 🔔 Bell, 💎 Diamond, 7️⃣ Seven
 - Each symbol has its own **base score** and **appearance weight** (how often it shows up).
 
-### Scoring (initial idea)
-- Matching symbols score more than mixed results (e.g. three of a kind > a pair > no match).
+### Scoring
 - Rarer symbols (like 7s and Diamonds) are worth more.
-- *Open question:* the exact payout rules, i.e. whether only matches score or every symbol adds its own value.
+- **Decided:** **every symbol scores** its base value. Matches multiply that symbol's points:
+  - no match: each symbol scores its base value
+  - pair: the pair's points × 2
+  - three of a kind: the three symbols' points × 3
+  - upgrade multipliers (e.g. Lucky Sevens) apply on top
+- Example: `["seven", "seven", "cherry"]` = (50 + 50) × 2 + 5 = **205**. See `score_spin` in `src/slot_machine.py`.
 
 ---
 
@@ -104,7 +108,7 @@ After each round the player passes, they **choose one upgrade** from a small set
 ### Skill Tree Structure
 - Some upgrades only unlock after the player owns earlier ones (e.g. *Lucky Sevens II* needs *Lucky Sevens*).
 - Upgrades the player already owns (or that are maxed out) are left out of future offers.
-- *Open question:* is it a true branching tree, or a pool of upgrades with prerequisites?
+- **Proposed (Member 2 to confirm):** a pool of upgrades with prerequisites, stored as a directed graph. An upgrade can need more than one earlier upgrade, so it isn't strictly a tree.
 
 ---
 
@@ -116,18 +120,22 @@ A main goal of the project is to use a range of data structures, each in a place
 | -------------- | --------------- | ----------- |
 | **Set**        | Player's unlocked upgrades | Fast membership checks ("does the player own X?"), no duplicates |
 | **List**       | Reel strips, upgrade offers, random selection pools | Ordered, indexable, works well with `random.choice` / `random.choices` |
-| **Dictionary** | Player stats (`rolls_per_round`, `score`, `round`), symbol stats (`{"7": {"score": 50, "weight": 2}}`) | Named lookups for values that change during a run |
+| **Dictionary** | Player stats (`"Round"`, `"Pulls Left"`, `"Round Points"`), symbol stats (`{"7": {"score": 50, "weight": 2}}`) | Named lookups for values that change during a run |
 | **Tree / Graph** *(possible)* | Upgrade skill tree and its prerequisites | Models the parent and child links between upgrades |
 | **Queue / Stack** *(possible)* | Roll history, animation events, or an undo log | Ordered processing of events |
 
 ### Example Shapes
 
+The full list of shared shapes and function names is in [interfaces.md](interfaces.md).
+
 ```python
-player_stats = {
-    "round": 1,
-    "rolls_per_round": 3,
-    "round_score": 0,
-    "total_score": 0,
+player_stats = {   # SlotGame.PlayerStats
+    "Round": 1,
+    "Pulls Allowed": 3,
+    "Pulls Left": 3,
+    "Round Points": 0,
+    "Total Points": 0,
+    "Target Score": 100,
 }
 
 symbol_stats = {
@@ -168,8 +176,13 @@ unlocked_upgrades = {"extra_pull", "lucky_sevens"}
 
 ## Open Questions
 
-- How should the quota scale from round to round?
-- Exact scoring and payout rules for matches and individual symbols
-- Number of reels (3? 5?) and whether there are multiple paylines
-- Endless mode or a fixed number of rounds?
-- How many upgrade choices are offered per round?
+First-pass answers (T0.3). Any of these can change during balancing.
+
+| Question | Answer |
+| -------- | ------ |
+| How should the quota scale from round to round? | Linear: `100 + 50 × (round − 1)` |
+| Exact scoring and payout rules | Every symbol scores; pair × 2, three of a kind × 3, then upgrade multipliers |
+| Number of reels and paylines | 3 reels, 1 payline |
+| Endless mode or a fixed number of rounds? | Endless, played for a high score |
+| How many upgrade choices are offered per round? | **Proposed: 3** (fewer if not enough upgrades are left). Member 2 to confirm |
+| Branching tree or pool with prerequisites? | **Proposed:** pool with prerequisites (directed graph). Member 2 to confirm |
