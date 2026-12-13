@@ -18,10 +18,10 @@ class SlotGame:
         self.State = "In Round"
 
     def SetTarget(self): #Calculates the required target score based off rounds to increase difficulty
-        #The target jumps by 40 after round 1, and every jump after that is 14% bigger than the one before
-        #(100, 140, 185, 240, 295, 365, ...), so every round is harder to clear than the last and round 15 is nearly impossible
+        #The target jumps by 55 after round 1, and every jump after that is 10% bigger than the one before
+        #(100, 155, 215, 280, 355, 435, ...), so every round is harder to clear than the last and round 15 is nearly impossible
         Round = self.PlayerStats["Round"]
-        Target = 100 + 40 * (1.14 ** (Round - 1) - 1) / 0.14
+        Target = 100 + 55 * (1.10 ** (Round - 1) - 1) / 0.10
         self.PlayerStats["Target Score"] = round(Target / 5) * 5 #Scores always come in 5s
 
     def PullLever(self, Points): #Handles every level pull turn and deducts # of pulls as each round passes

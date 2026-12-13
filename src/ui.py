@@ -143,7 +143,7 @@ def quota_progress(round_points, target_score):
 # Input: actions and buttons (T3.4)
 # ---------------------------------------------------------------------------
 
-# What handle_event() can report. Taking the upgrade won from the chest is
+# What handle_event() can report. Taking one of the upgrades in the chest is
 # reported as a tuple: (CLAIM_UPGRADE_ACTION, upgrade_id)
 START_ACTION = "start"
 PULL_ACTION = "pull"
@@ -169,14 +169,11 @@ RESTART_BUTTON_RECT = centered_rect(BUTTON_WIDTH, BUTTON_HEIGHT, (WINDOW_WIDTH /
 GAME_OVER_QUIT_BUTTON_RECT = centered_rect(BUTTON_WIDTH, BUTTON_HEIGHT, (WINDOW_WIDTH // 2 + 130, 420))
 CONTINUE_BUTTON_RECT = centered_rect(BUTTON_WIDTH, BUTTON_HEIGHT, (WINDOW_WIDTH // 2, 380))
 
-CLAIM_BUTTON_RECT = centered_rect(BUTTON_WIDTH, BUTTON_HEIGHT, (WINDOW_WIDTH // 2, 480))
-
 BUTTON_LABELS = {
     START_ACTION: "START",
     RESTART_ACTION: "RESTART",
     QUIT_ACTION: "QUIT",
     CONTINUE_ACTION: "CONTINUE",
-    CLAIM_UPGRADE_ACTION: "CONTINUE",
 }
 
 # The keys an upgrade dictionary needs for the UI to draw it (see docs/interfaces.md)
@@ -522,13 +519,15 @@ class ReelSpin:
 # ---------------------------------------------------------------------------
 # Upgrade chest
 #
-# After surviving a round the player doesn't choose an upgrade: they open a
-# chest. Its lock rattles, the lid flies open, and a strip of upgrade cards
-# races sideways past a marker, slows down and stops on the prize.
+# After surviving a round the player opens a chest. Its lock rattles, the lid
+# flies open, and a strip of upgrade cards races sideways under three markers
+# (one for each upgrade in the chest), slows down and stops with one of the
+# chest's upgrades under each marker. The player takes one of them.
 #
 # It's all timed to the chest sound. These times (seconds after the chest is
 # opened) were measured from CHEST_SOUND_PATH, so if you swap the sound,
-# measure them again. The strip passes one card per tick of the sound.
+# measure them again. The markers are a card apart, so cards pass all of them
+# at once: one card per tick of the sound.
 # ---------------------------------------------------------------------------
 
 CHEST_SOUND_PATH = Path(__file__).resolve().parent.parent / "docs" / "Sound effects" / "csgo-case-open.mp3"
@@ -537,12 +536,14 @@ CHEST_RATTLE_TIMES = (0.37, 0.425, 0.84, 0.95)  # the lock clicking
 CHEST_OPEN_TIME = 1.35          # the loud clunk: the lid flies open
 CHEST_LID_TIME = 0.12           # how long the lid takes to swing open
 ROULETTE_START_TIME = 1.64      # the ticking starts, and the strip shoots off at full speed
-ROULETTE_LAST_TICK = 6.75       # the last tick: the prize card reaches the marker
-ROULETTE_REVEAL_TIME = 7.92     # the closing fanfare: the prize lights up
+ROULETTE_LAST_TICK = 6.75       # the last tick: the upgrades on offer reach the markers
+ROULETTE_REVEAL_TIME = 7.92     # the closing fanfare: the upgrades on offer light up
 ROULETTE_SLOWDOWN = 1.2         # how the strip loses speed (fitted to the ticks in the sound)
-ROULETTE_CARDS = 34             # cards that pass the marker before the prize: one per tick
-ROULETTE_LANDING = (0.12, 0.66) # how far into the prize card the strip can stop (0 to 1)
-ROULETTE_START_CARD = 3         # the card under the marker before the strip moves
+ROULETTE_CARDS = 34             # cards that pass each marker before the one it stops on: one per tick
+ROULETTE_LANDING = (0.12, 0.66) # how far into its card each marker can stop (0 to 1)
+ROULETTE_START_CARD = 3         # the card under the leftmost marker before the strip moves
+ROULETTE_SETTLE_TIME = 0.3      # after the reveal, the strip slides so each marker points at the middle of its card
+MAX_CHEST_OFFERS = 3            # how many upgrades fit side by side (CHEST_SIZE in src/upgrades.py)
 
 ROULETTE_RECT = pygame.Rect(40, 135, 720, 190)
 CHEST_CARD_WIDTH = 130
@@ -559,12 +560,12 @@ CHEST_LIGHT_COLOR = (255, 230, 150)
 
 
 def roulette_plan(landing):
-    """Return (distance, duration) for a strip that stops `landing` of the way into the prize card.
+    """Return (distance, duration) for a strip that stops `landing` of the way into its last card.
 
     distance is how many cards the strip moves; duration is how long it takes,
-    worked out so the prize card reaches the marker exactly on ROULETTE_LAST_TICK.
+    worked out so that card reaches the marker exactly on ROULETTE_LAST_TICK.
     """
-    distance = ROULETTE_CARDS - 0.5 + landing   # it starts with the marker mid-card
+    distance = ROULETTE_CARDS - 0.5 + landing   # it starts with each marker mid-card
     power = ROULETTE_SLOWDOWN + 1
     last_tick = ROULETTE_LAST_TICK - ROULETTE_START_TIME
     duration = last_tick / (1 - (landing / distance) ** (1 / power))
@@ -606,31 +607,56 @@ def strip_weights(contents):
 
 
 class Chest:
-    """This round's chest: the prize inside, and the strip of cards that spins past the marker."""
+    """This round's chest: the upgrades on offer, and the strip of cards that spins under the markers."""
 
-    def __init__(self, prize, contents, rng=random):
-        self.prize = prize
+    def __init__(self, offers, contents, rng=random):
+        self.offers = offers
         self.landing = rng.uniform(*ROULETTE_LANDING)
         self.distance, self.duration = roulette_plan(self.landing)
-        self.prize_index = ROULETTE_START_CARD + ROULETTE_CARDS
-        # Left to right. The prize sits at prize_index; the rest are random
-        # picks from what the chest could have held, never twice in a row.
-        # Rare upgrades show up on the strip as rarely as they come out of a chest.
+        # The offers sit side by side on the strip, and it stops with one
+        # under each marker: the first offer under the leftmost marker.
+        self.first_offer = ROULETTE_START_CARD + ROULETTE_CARDS
+        placed = {self.first_offer + number: offer for number, offer in enumerate(offers)}
+        # Left to right. The other cards are random picks from what the chest
+        # could have held, never the same as the card beside them. Rare
+        # upgrades show up on the strip as rarely as they come out of a chest.
         weights = strip_weights(contents)
         self.cards = []
-        for index in range(self.prize_index + 4):
-            if index == self.prize_index:
-                self.cards.append(prize)
+        for index in range(self.first_offer + len(offers) + 3):
+            if index in placed:
+                self.cards.append(placed[index])
                 continue
+            neighbors = [self.cards[-1]["id"]] if self.cards else []
+            if index + 1 in placed:
+                neighbors.append(placed[index + 1]["id"])
             options = [(card, weight) for card, weight in zip(contents, weights)
-                       if not self.cards or card["id"] != self.cards[-1]["id"]] or list(zip(contents, weights))
+                       if card["id"] not in neighbors] or list(zip(contents, weights))
             cards, card_weights = zip(*options)
             self.cards.append(rng.choices(cards, weights=card_weights)[0])
         self.opened_ms = None   # when the player opened it (get_time() milliseconds)
 
+    def offer_indices(self):
+        """Where the upgrades on offer are on the strip (card numbers, left to right)."""
+        return range(self.first_offer, self.first_offer + len(self.offers))
+
+    def marker_offsets(self):
+        """Where the markers are, in cards from the middle of the strip: one for each offer, a card apart."""
+        return [number - (len(self.offers) - 1) / 2 for number in range(len(self.offers))]
+
     def position(self, t):
-        """Which card is under the marker t seconds after opening: 3.5 means the middle of card 3."""
-        return ROULETTE_START_CARD + 0.5 + roulette_position(t, self.distance, self.duration)
+        """Which card is in the middle of the strip t seconds after opening: 3.5 means the middle of card 3.
+
+        The leftmost marker starts in the middle of card ROULETTE_START_CARD
+        and stops on the first offer. Once the offers are revealed, the strip
+        slides a little so each marker points at the middle of its card.
+        """
+        leftmost = ROULETTE_START_CARD + 0.5 + roulette_position(t, self.distance, self.duration)
+        stopped = leftmost - self.marker_offsets()[0]
+        if t <= ROULETTE_REVEAL_TIME:
+            return stopped
+        centered = self.first_offer + len(self.offers) / 2
+        settle = min(1.0, (t - ROULETTE_REVEAL_TIME) / ROULETTE_SETTLE_TIME)
+        return stopped + (centered - stopped) * (1 - (1 - settle) ** 3)
 
 
 # ----- upgrade card icons ---------------------------------------------------
@@ -1019,25 +1045,33 @@ class UI:
 
     # ----- upgrade chest ----------------------------------------------------
 
-    def set_chest(self, prize, contents):
-        """Put a chest holding prize (an upgrade dictionary) on the upgrade screen.
+    def set_chest(self, offers, contents):
+        """Put a chest on the upgrade screen holding offers: a list of different upgrade dictionaries.
 
-        contents are all the upgrades it could have held, prize included; they
-        fill the spinning strip, rare ones less often. With prize None the
-        chest is empty: the screen says so (or that no upgrades are left, if
-        contents is empty too) and shows a Continue button instead.
+        Once it's open, the player takes one of them (at most MAX_CHEST_OFFERS
+        fit). contents are all the upgrades it could have held, offers
+        included; they fill the spinning strip, rare ones less often. With no
+        offers the chest is empty: the screen says so (or that no upgrades are
+        left, if contents is empty too) and shows a Continue button instead.
         """
-        if prize is None:
+        if not offers:
             self.chest = None
             self.empty_chest_text = "This chest is empty. Better luck next round!" if contents else "No upgrades left to unlock."
             return
-        for upgrade in [prize, *contents]:
+        if len(offers) > MAX_CHEST_OFFERS:
+            raise ValueError(f"At most {MAX_CHEST_OFFERS} upgrades fit in a chest, got {len(offers)}")
+        for upgrade in [*offers, *contents]:
             missing = [key for key in UPGRADE_KEYS if key not in upgrade]
             if missing:
                 raise ValueError(f"Upgrade is missing: {', '.join(missing)}")
-        if prize["id"] not in [upgrade["id"] for upgrade in contents]:
-            raise ValueError(f"The prize {prize['id']!r} must be one of the chest's contents")
-        self.chest = Chest(dict(prize), [dict(upgrade) for upgrade in contents])
+        offer_ids = [offer["id"] for offer in offers]
+        if len(set(offer_ids)) != len(offer_ids):
+            raise ValueError("The upgrades in a chest must all be different")
+        content_ids = {upgrade["id"] for upgrade in contents}
+        for upgrade_id in offer_ids:
+            if upgrade_id not in content_ids:
+                raise ValueError(f"The offer {upgrade_id!r} must be one of the chest's contents")
+        self.chest = Chest([dict(offer) for offer in offers], [dict(upgrade) for upgrade in contents])
 
     def open_chest(self):
         """Start opening the chest, with its sound. Does nothing if it's empty or already open."""
@@ -1055,9 +1089,19 @@ class UI:
         return (self.get_time() - self.chest.opened_ms) / 1000
 
     def chest_revealed(self):
-        """True once the strip has stopped and the prize has been revealed."""
+        """True once the strip has stopped and the upgrades on offer have been revealed."""
         t = self.chest_time()
         return t is not None and t >= ROULETTE_REVEAL_TIME
+
+    def chest_markers(self):
+        """The x of each marker over the strip: one for each upgrade on offer, a card apart."""
+        return [ROULETTE_RECT.centerx + round(offset * CHEST_CARD_PITCH) for offset in self.chest.marker_offsets()]
+
+    def offer_cards(self):
+        """(upgrade, Rect) for each upgrade on offer, where its card is on the strip right now."""
+        position = self.chest.position(self.chest_time() or 0)
+        return [(offer, self.chest_card_rect(index, position))
+                for offer, index in zip(self.chest.offers, self.chest.offer_indices())]
 
     # ----- sound ------------------------------------------------------------
 
@@ -1087,7 +1131,8 @@ class UI:
             if self.chest_time() is None:
                 return [(CHEST_RECT, OPEN_CHEST_ACTION)]
             if self.chest_revealed():
-                return [(CLAIM_BUTTON_RECT, (CLAIM_UPGRADE_ACTION, self.chest.prize["id"]))]
+                # Take one of the upgrades on offer by clicking its card
+                return [(rect, (CLAIM_UPGRADE_ACTION, offer["id"])) for offer, rect in self.offer_cards()]
             return []   # the strip is still spinning
         if self.current_screen == GAME_OVER_SCREEN:
             return [(RESTART_BUTTON_RECT, RESTART_ACTION), (GAME_OVER_QUIT_BUTTON_RECT, QUIT_ACTION)]
@@ -1096,13 +1141,14 @@ class UI:
     def handle_event(self, event):
         """Turn a pygame event into an action for the main loop, or None.
 
-        Mouse: left-click a button, the chest or the lever.
+        Mouse: left-click a button, the chest, an upgrade card or the lever.
         Keys:  Space pulls the lever, Enter (or Space) starts / opens the
-               chest / continues / restarts, R restarts, Esc quits.
+               chest / continues / restarts, 1-3 take an upgrade from the
+               open chest, R restarts, Esc quits.
         Closing the window also reports QUIT_ACTION.
 
         Opening the chest is handled here and not reported: the main loop only
-        hears about the upgrade when the player claims it.
+        hears about the upgrade the player takes.
         """
         if event.type == pygame.QUIT:
             return QUIT_ACTION
@@ -1141,10 +1187,17 @@ class UI:
         if self.current_screen == PLAYING_SCREEN and key == pygame.K_SPACE and not self.is_spinning():
             return PULL_ACTION
 
-        if self.current_screen == UPGRADE_SCREEN and key in enter_keys + (pygame.K_SPACE,):
-            # Whatever the one thing to do on the screen is: open the chest, or carry on
+        if self.current_screen == UPGRADE_SCREEN:
             actions = [action for _, action in self.clickables()]
-            return actions[0] if actions else None
+            number_keys = (pygame.K_1, pygame.K_2, pygame.K_3)
+            if self.chest_revealed() and key in number_keys:
+                # Take the upgrade with that number, counting from the left
+                number = number_keys.index(key)
+                return actions[number] if number < len(actions) else None
+            if key in enter_keys + (pygame.K_SPACE,) and len(actions) == 1:
+                # Whatever the one thing to do on the screen is: open the chest,
+                # carry on, or take the only upgrade on offer
+                return actions[0]
 
         if self.current_screen == GAME_OVER_SCREEN and key in enter_keys + (pygame.K_r,):
             return RESTART_ACTION
@@ -1172,8 +1225,7 @@ class UI:
         hovered = self.is_hovered(rect)
         pygame.draw.rect(self.surface, BUTTON_HOVER_COLOR if hovered else BUTTON_COLOR, rect, border_radius=12)
         pygame.draw.rect(self.surface, ACCENT_COLOR if hovered else HUD_BORDER_COLOR, rect, 3, border_radius=12)
-        name = action[0] if isinstance(action, tuple) else action
-        self.draw_text(BUTTON_LABELS[name], self.button_font, TEXT_COLOR, rect.center)
+        self.draw_text(BUTTON_LABELS[action], self.button_font, TEXT_COLOR, rect.center)
 
     def draw_buttons(self):
         for rect, action in self.clickables():
@@ -1426,16 +1478,18 @@ class UI:
         if t is None:
             self.draw_text("Click the chest or press Enter to open it", self.label_font, HINT_COLOR, (center_x, 560))
         elif t >= ROULETTE_REVEAL_TIME:
-            prize = self.chest.prize
-            rarity = rarity_style(prize)
-            self.draw_text(f"You got {prize['name']}!", self.heading_font, ACCENT_COLOR, (center_x, 355))
-            self.draw_text(rarity["name"].upper(), self.hud_label_font, rarity["color"], (center_x, 388))
-            y = 414
-            for line in wrap_text(prize["description"], self.body_font, 600):
-                self.draw_text(line, self.body_font, TEXT_COLOR, (center_x, y))
-                y += self.body_font.get_linesize()
-            self.draw_buttons()
-            self.draw_text("Press Enter to continue", self.label_font, HINT_COLOR, (center_x, 560))
+            # Under each card: its rarity and what it does
+            for offer, rect in self.offer_cards():
+                rarity = rarity_style(offer)
+                self.draw_text(rarity["name"].upper(), self.hud_label_font, rarity["color"], (rect.centerx, 350))
+                y = 376
+                for line in wrap_text(offer["description"], self.card_name_font, CHEST_CARD_PITCH - 10):
+                    self.draw_text(line, self.card_name_font, TEXT_COLOR, (rect.centerx, y))
+                    y += self.card_name_font.get_linesize()
+            count = len(self.chest.offers)
+            hint = "Click it or press Enter to take it" if count == 1 else f"Click an upgrade or press 1-{count} to take it"
+            self.draw_text("Pick an upgrade", self.heading_font, ACCENT_COLOR, (center_x, 505))
+            self.draw_text(hint, self.label_font, HINT_COLOR, (center_x, 560))
 
     def draw_roulette(self, t):
         """Draw the strip of upgrade cards, t seconds after the chest was opened (None: still shut)."""
@@ -1458,13 +1512,14 @@ class UI:
             opening = 0 if t is None or t < CHEST_OPEN_TIME else (t - CHEST_OPEN_TIME) / (ROULETTE_START_TIME - CHEST_OPEN_TIME)
             self.shade_roulette((0, 0, 0, round(170 * (1 - opening))))
 
-        # Revealed: everything but the prize goes dark, and the prize lights up with a flash
-        if t is not None and t >= ROULETTE_REVEAL_TIME:
+        # Revealed: everything but the offers goes dark, and they light up with a flash
+        revealed = t is not None and t >= ROULETTE_REVEAL_TIME
+        if revealed:
             self.shade_roulette((0, 0, 0, 160))
-            prize_rect = self.chest_card_rect(chest.prize_index, position)
-            color = rarity_style(chest.prize)["color"]
-            pygame.draw.rect(self.surface, color, prize_rect.inflate(14, 14), 4, border_radius=14)
-            self.draw_chest_card(chest.prize, prize_rect)
+            for x in self.chest_markers():
+                self.draw_marker(x, line=False)   # just the pointers, peeking out around the cards
+            for number, (offer, rect) in enumerate(self.offer_cards(), start=1):
+                self.draw_offer_card(offer, rect, number)
             flash = 1 - (t - ROULETTE_REVEAL_TIME) / 0.35
             if flash > 0:
                 self.shade_roulette((255, 255, 255, round(200 * flash)))
@@ -1472,10 +1527,18 @@ class UI:
 
         self.surface.blit(self.roulette_corner_mask, window.topleft)
         pygame.draw.rect(self.surface, HUD_BORDER_COLOR, window, 2, border_radius=12)
+        if revealed:
+            return
 
-        # The marker the prize stops under
-        x = window.centerx
-        pygame.draw.line(self.surface, ACCENT_COLOR, (x, window.top + 4), (x, window.bottom - 5), 3)
+        # The markers: the strip stops with an upgrade on offer under each one
+        for x in self.chest_markers():
+            self.draw_marker(x)
+
+    def draw_marker(self, x, line=True):
+        """A yellow marker across the strip at x: pointers at the top and bottom, joined by a line."""
+        window = ROULETTE_RECT
+        if line:
+            pygame.draw.line(self.surface, ACCENT_COLOR, (x, window.top + 4), (x, window.bottom - 5), 3)
         pygame.draw.polygon(self.surface, ACCENT_COLOR, [(x - 11, window.top), (x + 11, window.top), (x, window.top + 14)])
         pygame.draw.polygon(self.surface, ACCENT_COLOR, [(x - 11, window.bottom), (x + 11, window.bottom), (x, window.bottom - 14)])
 
@@ -1490,10 +1553,22 @@ class UI:
         return pygame.Rect(round(left), ROULETTE_RECT.centery - CHEST_CARD_HEIGHT // 2,
                            CHEST_CARD_WIDTH, CHEST_CARD_HEIGHT)
 
-    def draw_chest_card(self, upgrade, rect):
+    def draw_offer_card(self, upgrade, rect, number):
+        """A card the player can take: outlined in its rarity's color, with its key number. It lifts under the mouse."""
+        hovered = self.is_hovered(rect)
+        if hovered:
+            rect = rect.move(0, -6)
+        outline = ACCENT_COLOR if hovered else rarity_style(upgrade)["color"]
+        pygame.draw.rect(self.surface, outline, rect.inflate(10, 10), 4, border_radius=13)
+        self.draw_chest_card(upgrade, rect, CARD_HOVER_COLOR if hovered else CARD_COLOR)
+        badge = (rect.left + 17, rect.top + 17)
+        pygame.draw.circle(self.surface, ACCENT_COLOR, badge, 12)
+        self.draw_text(str(number), self.hud_label_font, REEL_WINDOW_COLOR, badge)
+
+    def draw_chest_card(self, upgrade, rect, fill=CARD_COLOR):
         """One upgrade on the strip: its icon and name, with its rarity's color along the bottom."""
         style = UPGRADE_STYLE.get(upgrade["id"], DEFAULT_UPGRADE_STYLE)
-        pygame.draw.rect(self.surface, CARD_COLOR, rect, border_radius=10)
+        pygame.draw.rect(self.surface, fill, rect, border_radius=10)
         style["icon"](self.surface, pygame.Rect(rect.x, rect.y + 6, rect.width, 92), self.icon_font)
 
         lines = wrap_text(upgrade["name"], self.card_name_font, rect.width - 12)
@@ -1526,7 +1601,7 @@ class UI:
                 rect.y -= round(10 * max(0.0, 1 - since_open / 0.15))       # the chest hops as the lid bursts open
                 glow = 0.55 + 0.45 * math.exp(-since_open / 0.4)              # a burst of light that settles to a glow
             if t >= ROULETTE_REVEAL_TIME:
-                alpha = round(255 * max(0.0, 1 - (t - ROULETTE_REVEAL_TIME) / 0.25))   # gives way to the prize
+                alpha = round(255 * max(0.0, 1 - (t - ROULETTE_REVEAL_TIME) / 0.25))   # gives way to the upgrades on offer
         if alpha == 0:
             return
 
@@ -1587,7 +1662,7 @@ def run_demo():
                 game.PullLever(points)
                 ui.start_spin(results)  # the HUD and screen catch up when the reels stop
                 if game.State == "Pick Upgrade":
-                    # Round survived: fill the chest the player will open
+                    # Round survived: fill the chest the player will open and pick from
                     ui.set_chest(roll_chest(game.OwnedUpgrades), available_upgrades(game.OwnedUpgrades))
 
             elif isinstance(action, tuple) and action[0] == CLAIM_UPGRADE_ACTION:

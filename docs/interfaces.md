@@ -80,28 +80,28 @@ One dictionary per upgrade (all of them are in `UPGRADES` in `src/upgrades.py`):
 
 ```python
 {
-    "id": "lucky_sevens_2",
-    "name": "Lucky Sevens II",
-    "description": "7s score triple",
+    "id": "fruit_salad",
+    "name": "Fruit Salad",
+    "description": "Cherries and lemons pay ×2",
     "rarity": "rare",               # "common", "uncommon", "rare" or "legendary": how often chests give it
-    "requires": ["lucky_sevens"],   # ids that must be owned first
+    "requires": ["cherry_picker", "lemonade_stand"],   # ids that must be owned first ([] for none)
 }
 ```
 
 These ids are used by the code that applies them, so they must not be renamed:
 
-| id | Effect | Rarity (first chest) | Applied by |
-| -- | ------ | -------------------- | ---------- |
-| `cherry_picker`  | Cherries worth +5 points           | common (15%)    | `stats_for_run` (score +5) |
-| `lemonade_stand` | Lemons score 15 (was 10)           | common (15%)    | `stats_for_run` (score 15) |
-| `diamond_mine`   | Diamonds appear more often         | common (15%)    | `stats_for_run` (weight +2) |
-| `seventh_heaven` | Sevens appear twice as often       | common (15%)    | `stats_for_run` (weight ×2) |
-| `lucky_sevens`   | 7s score double                    | uncommon (9%)   | `stats_for_run` (multiplier ×2) |
-| `bell_ringer`    | Bells pay ×2                       | uncommon (9%)   | `stats_for_run` (multiplier ×2) |
-| `wild_card`      | Adds the Wild symbol, which matches anything | uncommon (9%) | `stats_for_run` (adds `"wild"`, weight 2) and `score_spin` |
-| `extra_pull`     | +1 pull per round                  | rare (5%)       | **main loop**: add 1 to `"Pulls Allowed"` |
-| `fruit_salad`    | Cherries and lemons pay ×2         | rare (5%)       | `stats_for_run` (multipliers ×2) |
-| `insurance`      | Survive one missed quota, then it's used up | legendary (always 3%) | `SlotGame.CheckSurvival` (removes it from `OwnedUpgrades`, so it can be won again) |
+| id | Effect | Rarity (each card, first chest) | Requires | Applied by |
+| -- | ------ | -------------------- | -------- | ---------- |
+| `cherry_picker`  | Cherries worth +5 points           | common (19%)    | none | `stats_for_run` (score +5) |
+| `lemonade_stand` | Lemons score 15 (was 10)           | common (19%)    | none | `stats_for_run` (score 15) |
+| `diamond_mine`   | Diamonds appear more often         | common (19%)    | none | `stats_for_run` (weight +2) |
+| `seventh_heaven` | Sevens appear twice as often       | common (locked) | `lucky_sevens` | `stats_for_run` (weight ×2) |
+| `lucky_sevens`   | 7s score double                    | uncommon (11%)  | none | `stats_for_run` (multiplier ×2) |
+| `bell_ringer`    | Bells pay ×2                       | uncommon (11%)  | none | `stats_for_run` (multiplier ×2) |
+| `wild_card`      | Adds the Wild symbol, which matches anything | uncommon (11%) | none | `stats_for_run` (adds `"wild"`, weight 2) and `score_spin` |
+| `extra_pull`     | +1 pull per round                  | rare (7%)       | none | **main loop**: add 1 to `"Pulls Allowed"` |
+| `fruit_salad`    | Cherries and lemons pay ×2         | rare (locked)   | `cherry_picker`, `lemonade_stand` | `stats_for_run` (multipliers ×2) |
+| `insurance`      | Survive one missed quota, then it's used up | legendary (always 3%) | none | `SlotGame.CheckSurvival` (removes it from `OwnedUpgrades`, so it can be won again) |
 
 Multipliers on the same symbol stack: Lucky Sevens on a Wild standing in for a seven doubles it too.
 
@@ -130,17 +130,18 @@ Multipliers on the same symbol stack: Lucky Sevens on a Wild standing in for a s
 
 ### `src/upgrades.py` (Member 2)
 
-The player doesn't choose upgrades: after each round they survive, they open a chest holding one random upgrade they don't own yet. The more an upgrade helps clear a round, the rarer it is. Insurance is always a 3% chance and never gets likelier, so once it's the only upgrade left, most chests are empty.
+After each round they survive, the player opens a chest holding up to `CHEST_SIZE` (3) different random upgrades they don't own yet and whose `requires` they all own, and takes one of them. Each card is drawn with the `chest_odds` of the upgrades not already in the chest. The more an upgrade helps clear a round, the rarer it is. Insurance is always a 3% chance per card and never gets likelier, so once it's the only upgrade left, most chests are empty.
 
 | Name | Takes | Returns |
 | ---- | ----- | ------- |
 | `UPGRADES` | none | dictionary mapping each id to its upgrade dictionary |
+| `CHEST_SIZE` | none | how many different upgrades a chest offers (3) |
 | `RARITY_WEIGHTS`, `LEGENDARY_CHANCE` | none | how often each rarity comes out of a chest |
 | `is_available(upgrade_id, owned)` | id, set of owned ids | `True` if not owned and all its `requires` are owned |
 | `available_upgrades(owned)` | set of owned ids | list of every upgrade dictionary the player could still get |
-| `chest_odds(owned)` | set of owned ids | `{id: chance}` for this round's chest (adds up to less than 1 when the chest might be empty) |
+| `chest_odds(owned)` | set of owned ids | `{id: chance}` for a card in this round's chest (adds up to less than 1 when the chest might be empty) |
 | `odds_among(upgrades)` | list of upgrade dictionaries | the same odds for any list of upgrades |
-| `roll_chest(owned, rng=None)` | set of owned ids | the chest's prize (an upgrade dictionary), or `None` for an empty chest |
+| `roll_chest(owned, rng=None)` | set of owned ids | list of up to `CHEST_SIZE` different upgrade dictionaries for the player to pick from: fewer near the end of a run, `[]` for an empty chest |
 
 ### `src/ui.py` (Member 3)
 
@@ -155,7 +156,7 @@ The player doesn't choose upgrades: after each round they survive, they open a c
 | `UI.is_spinning()` | `True` from `start_spin` until the reels stop (and the result has been shown) |
 | `UI.set_player_stats(stats)` | Shows a `SlotGame.PlayerStats` dictionary in the HUD. Raises `ValueError` if a key is missing |
 | `LEVER_RECT` | The lever's clickable area (a module constant, not on `UI`) |
-| `UI.set_chest(prize, contents)` | Puts a chest on the upgrade screen holding `prize` (an upgrade dictionary; needs `id`, `name`, `description`, and `rarity` for its color). `contents` are all the upgrades it could have held, prize included: they fill the spinning strip, rare ones as rarely as the chest gives them. The player opens it, a strip of cards spins past a marker in time with the chest sound and stops on the prize. `prize=None` shows an empty chest (or "no upgrades left" if `contents` is empty too) and a Continue button |
+| `UI.set_chest(offers, contents)` | Puts a chest on the upgrade screen holding `offers` (a list of up to 3 different upgrade dictionaries; each needs `id`, `name`, `description`, and `rarity` for its color). `contents` are all the upgrades it could have held, offers included: they fill the spinning strip, rare ones as rarely as the chest gives them. The player opens it, a strip of cards spins under one yellow marker per offer in time with the chest sound and stops with an offer under each marker, and the player picks one. An empty list shows an empty chest (or "no upgrades left" if `contents` is empty too) and a Continue button |
 | `UI.set_insurance(has_insurance)` | Shows an "Insured" badge beside the machine while `True`. Like the HUD, a change waits until the reels stop |
 | `UI.handle_event(event)` | Turns a pygame event into an action (below), or `None` |
 | `UI.draw()` | Draws the current screen (call `pygame.display.flip()` afterwards) |
@@ -167,12 +168,12 @@ The UI only **reports** what the player did. The main loop decides what happens,
 | ------ | ------ | ----- | ---- |
 | `"start"` | title | Start button | Enter, Space |
 | `"pull"` | playing | the lever | Space |
-| `("claim_upgrade", id)` | upgrade, once the chest's prize is revealed | Continue button | Enter, Space |
+| `("claim_upgrade", id)` | upgrade, once the chest's upgrades are revealed | that upgrade's card | 1, 2, 3 (left to right); Enter or Space if there's only one |
 | `"continue"` | upgrade, only when the chest is empty | Continue button | Enter, Space |
 | `"restart"` | game over | Restart button | Enter, R |
 | `"quit"` | any | Quit button, closing the window | Esc |
 
-Opening the chest (clicking it, or Enter / Space) is handled inside the UI and not reported: the main loop only hears about the upgrade when the player claims it.
+Opening the chest (clicking it, or Enter / Space) is handled inside the UI and not reported: the main loop only hears about the upgrade the player picks.
 
 The names are also constants in `src/ui.py` (`START_ACTION`, `PULL_ACTION`, `CLAIM_UPGRADE_ACTION`, …).
 
@@ -192,7 +193,7 @@ ui.start_spin(results)   # HUD and screen catch up when the reels stop
 
 # State became "Pick Upgrade": fill the chest
 ui.set_chest(roll_chest(game.OwnedUpgrades), available_upgrades(game.OwnedUpgrades))
-# ...the player opens it and, once the prize is revealed,
+# ...the player opens it and, once they pick one of the upgrades,
 # ui.handle_event() returns ("claim_upgrade", upgrade_id)...
 game.OwnedUpgrades.add(upgrade_id)
 if upgrade_id == "extra_pull":

@@ -65,7 +65,7 @@ def testNextRound(): #Test if advancing to next round increases difficulty while
     Game.NextRound()
 
     assert Game.PlayerStats["Round"] == 2
-    assert Game.PlayerStats["Target Score"] == 140
+    assert Game.PlayerStats["Target Score"] == 155
     assert Game.PlayerStats["Round Points"] == 0
     assert Game.PlayerStats["Total Points"] == 150
     assert Game.PlayerStats["Pulls Left"] == 3
@@ -173,11 +173,11 @@ def testTargetRisesFasterEachRound(): #Test that every round's quota jumps up by
         Game.SetTarget()
         Targets.append(Game.PlayerStats["Target Score"])
 
-    assert Targets[:6] == [100, 140, 185, 240, 295, 365]
+    assert Targets[:6] == [100, 155, 215, 280, 355, 435]
     assert all(Target % 5 == 0 for Target in Targets) #Scores always come in 5s
     Increases = [b - a for a, b in zip(Targets, Targets[1:])]
     assert all(b >= a for a, b in zip(Increases, Increases[1:]))
-    assert Increases[-1] > 4 * Increases[0]
+    assert Increases[-1] > 3 * Increases[0]
 
 
 def testReset(): #Test whether restarting a game restores all original stats and removes upgrades.

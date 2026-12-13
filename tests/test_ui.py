@@ -351,12 +351,12 @@ def test_empty_chest_shows_continue(ui):
     # Nothing came out of the chest: just a Continue button
     from src.upgrades import UPGRADES
     ui.set_screen(UPGRADE_SCREEN)
-    ui.set_chest(None, [])
+    ui.set_chest([], [])
     assert ui.empty_chest_text == "No upgrades left to unlock."
     assert ui.handle_event(click(CONTINUE_BUTTON_RECT.center)) == CONTINUE_ACTION
     assert ui.handle_event(key(pygame.K_RETURN)) == CONTINUE_ACTION
     ui.draw()
-    ui.set_chest(None, [UPGRADES["insurance"]])   # only insurance was left, and it didn't come up
+    ui.set_chest([], [UPGRADES["insurance"]])   # only insurance was left, and it didn't come up
     assert "empty" in ui.empty_chest_text
     assert ui.clickables() == [(CONTINUE_BUTTON_RECT, CONTINUE_ACTION)]
 
@@ -401,7 +401,7 @@ def test_click_through_a_whole_run(ui):
     # "Done when: you can click through every screen" - using the real
     # SlotGame, slot machine and upgrades, driven only by clicks the UI reports.
     from src.slot_machine import play_spin
-    from src.ui import CHEST_RECT, CLAIM_BUTTON_RECT, ROULETTE_REVEAL_TIME
+    from src.ui import CHEST_RECT, ROULETTE_REVEAL_TIME
     from src.upgrades import UPGRADES, available_upgrades
     now = fake_clock(ui)
     game = SlotGame()
@@ -422,7 +422,8 @@ def test_click_through_a_whole_run(ui):
             ui.set_spin_result(results)
             if game.State == "Pick Upgrade":
                 # Not insurance, so the next missed quota really ends the run
-                ui.set_chest(UPGRADES["lucky_sevens"], available_upgrades(game.OwnedUpgrades))
+                offers = [UPGRADES["lucky_sevens"], UPGRADES["bell_ringer"], UPGRADES["diamond_mine"]]
+                ui.set_chest(offers, available_upgrades(game.OwnedUpgrades))
         elif isinstance(action, tuple):
             game.OwnedUpgrades.add(action[1])
             game.NextRound()
@@ -436,8 +437,8 @@ def test_click_through_a_whole_run(ui):
         do(ui.handle_event(click(LEVER_RECT.center)))
     assert ui.current_screen == UPGRADE_SCREEN
     do(ui.handle_event(click(CHEST_RECT.center)))       # opens the chest...
-    now[0] += ROULETTE_REVEAL_TIME * 1000               # ...and once the prize is revealed
-    do(ui.handle_event(click(CLAIM_BUTTON_RECT.center)))  # carry on with it
+    now[0] += ROULETTE_REVEAL_TIME * 1000               # ...and once the upgrades are revealed
+    do(ui.handle_event(click(ui.offer_cards()[0][1].center)))  # take the first one
     assert ui.current_screen == PLAYING_SCREEN
     assert "lucky_sevens" in game.OwnedUpgrades
     game.PlayerStats["Target Score"] = 10**9
@@ -545,7 +546,6 @@ def test_insurance_badge_waits_for_the_reels(ui):
 
 from src.ui import (
     CHEST_RECT,
-    CLAIM_BUTTON_RECT,
     CLAIM_UPGRADE_ACTION,
     ROULETTE_REVEAL_TIME,
     ROULETTE_START_TIME,
@@ -556,15 +556,20 @@ from src.upgrades import UPGRADES, available_upgrades
 def test_set_chest_validation(ui):
     contents = available_upgrades(set())
     with pytest.raises(ValueError, match="description"):
-        ui.set_chest({"id": "x", "name": "X"}, contents)
+        ui.set_chest([{"id": "x", "name": "X"}], contents)
     with pytest.raises(ValueError, match="contents"):
-        ui.set_chest(UPGRADES["insurance"], [UPGRADES["bell_ringer"]])
+        ui.set_chest([UPGRADES["insurance"]], [UPGRADES["bell_ringer"]])
+    with pytest.raises(ValueError, match="different"):
+        ui.set_chest([UPGRADES["bell_ringer"], UPGRADES["bell_ringer"]], contents)
+    with pytest.raises(ValueError, match="At most"):
+        ui.set_chest(contents[:4], contents)
 
 
-def test_opening_the_chest_then_claiming_the_prize(ui):
+def test_opening_the_chest_then_picking_an_upgrade(ui):
     now = fake_clock(ui)
     ui.set_screen(UPGRADE_SCREEN)
-    ui.set_chest(UPGRADES["bell_ringer"], available_upgrades(set()))
+    offers = [UPGRADES["bell_ringer"], UPGRADES["insurance"], UPGRADES["wild_card"]]
+    ui.set_chest(offers, available_upgrades(set()))
     ui.draw()
     assert ui.handle_event(click(CHEST_RECT.center)) is None   # opening isn't reported
     assert ui.chest_time() == 0
@@ -574,11 +579,31 @@ def test_opening_the_chest_then_claiming_the_prize(ui):
         now[0] = ms
         ui.draw()
     assert ui.handle_event(key(pygame.K_RETURN)) is None
-    assert ui.handle_event(click(CLAIM_BUTTON_RECT.center)) is None
+    assert ui.handle_event(key(pygame.K_2)) is None
     assert ui.handle_event(click(CHEST_RECT.center)) is None
     assert ui.chest.opened_ms == 0   # clicking it again doesn't start it over
 
+    now[0] = (ROULETTE_REVEAL_TIME - 0.05) * 1000   # the strip has stopped: an offer under each marker
+    for x, (_, rect) in zip(ui.chest_markers(), ui.offer_cards(), strict=True):
+        assert rect.left < x < rect.right
+
     now[0] = ROULETTE_REVEAL_TIME * 1000
     ui.draw()
-    assert ui.handle_event(click(CLAIM_BUTTON_RECT.center)) == (CLAIM_UPGRADE_ACTION, "bell_ringer")
-    assert ui.handle_event(key(pygame.K_RETURN)) == (CLAIM_UPGRADE_ACTION, "bell_ringer")
+    cards = ui.offer_cards()
+    assert [offer["id"] for offer, _ in cards] == ["bell_ringer", "insurance", "wild_card"]
+    assert ui.handle_event(click(cards[0][1].center)) == (CLAIM_UPGRADE_ACTION, "bell_ringer")
+    assert ui.handle_event(key(pygame.K_2)) == (CLAIM_UPGRADE_ACTION, "insurance")
+    assert ui.handle_event(key(pygame.K_RETURN)) is None   # Enter can't choose between three
+
+    now[0] += 1000   # the strip has slid over to center the three cards
+    ui.draw()
+    left, middle, right = [rect for _, rect in ui.offer_cards()]
+    assert middle.centerx == WINDOW_WIDTH // 2
+    assert ui.handle_event(click(right.center)) == (CLAIM_UPGRADE_ACTION, "wild_card")
+
+    # With only one upgrade left, Enter takes it
+    ui.set_chest([UPGRADES["fruit_salad"]], [UPGRADES["fruit_salad"]])
+    ui.open_chest()
+    now[0] += ROULETTE_REVEAL_TIME * 1000
+    ui.draw()
+    assert ui.handle_event(key(pygame.K_RETURN)) == (CLAIM_UPGRADE_ACTION, "fruit_salad")

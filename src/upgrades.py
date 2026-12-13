@@ -2,9 +2,10 @@
 # Upgrades
 #
 # Every upgrade the player can win, and which ones they can still get.
-# After each round they survive, the player opens a chest that holds one
-# random upgrade they don't own yet (roll_chest). There is no choosing.
-# The more an upgrade helps the player clear a round, the rarer it is.
+# After each round they survive, the player opens a chest that holds up to
+# three different random upgrades they can still get (roll_chest), and they
+# take one of them. The more an upgrade helps the player clear a round, the
+# rarer it is.
 #
 # What each upgrade does is applied elsewhere:
 #   - slot_machine.stats_for_run() for the scoring and symbol changes
@@ -13,17 +14,20 @@
 
 import random
 
-# How often each rarity comes out of a chest, compared with the others. In
-# the first chest that's 15% for each common upgrade, 9% uncommon and 5% rare
-# (with Insurance's 3%, that's 100%). As the player collects upgrades, the
-# ones left get likelier.
-RARITY_WEIGHTS = {"common": 15, "uncommon": 9, "rare": 5}
+# How many different upgrades a chest offers. The player takes one.
+CHEST_SIZE = 3
 
-# A legendary upgrade (Insurance) is always exactly this likely to be in a
-# chest, if the player doesn't have it. Unlike the others it never gets
-# likelier: Insurance can be won again after it's used, and otherwise a player
-# who owned everything else would get it back from every chest. So once
-# Insurance is all that's left, most chests are empty.
+# How often each rarity comes out of a chest, compared with the others. Each
+# card in the first chest is 19% likely to be any one common upgrade, 11%
+# uncommon and 7% rare (with Insurance's 3%, that's 100%). As the player
+# collects upgrades, the ones left get likelier.
+RARITY_WEIGHTS = {"common": 19, "uncommon": 11, "rare": 7}
+
+# A legendary upgrade (Insurance) is always exactly this likely to be each
+# card in a chest, if the player doesn't have it. Unlike the others it never
+# gets likelier: Insurance can be won again after it's used, and otherwise a
+# player who owned everything else would get it back from every chest. So
+# once Insurance is all that's left, most chests are empty.
 LEGENDARY_CHANCE = 0.03
 
 # Each upgrade is a dictionary (see docs/interfaces.md). "requires" lists the
@@ -53,9 +57,9 @@ UPGRADES = {
         {"id": "bell_ringer", "name": "Bell Ringer", "rarity": "uncommon",
          "description": "Bells pay ×2", "requires": []},
         {"id": "seventh_heaven", "name": "Seventh Heaven", "rarity": "common",
-         "description": "Sevens appear twice as often", "requires": []},
+         "description": "Sevens appear twice as often", "requires": ["lucky_sevens"]},
         {"id": "fruit_salad", "name": "Fruit Salad", "rarity": "rare",
-         "description": "Cherries and lemons pay ×2", "requires": []},
+         "description": "Cherries and lemons pay ×2", "requires": ["cherry_picker", "lemonade_stand"]},
     ]
 }
 
@@ -93,15 +97,25 @@ def chest_odds(owned):
 
 
 def roll_chest(owned, rng=None):
-    """The upgrade inside this round's chest: a random one the player can still get.
+    """The upgrades inside this round's chest, as a list of upgrade dictionaries.
 
-    Rarer upgrades come out less often (see chest_odds). Returns None for an
-    empty chest: always once the player has every upgrade, and usually once
+    The player takes one of them. Each card is drawn with the odds from
+    chest_odds (rarer upgrades come out less often) from the upgrades that
+    aren't in the chest yet, so they are all different. That's CHEST_SIZE
+    upgrades, or fewer near the end of a run: the list is empty for an empty
+    chest, always once the player has every upgrade, and usually once
     Insurance is all that's left.
     """
     if rng is None:
         rng = random
-    odds = chest_odds(owned)
-    empty = max(0.0, 1 - sum(odds.values()))
-    upgrade_id = rng.choices([*odds, None], weights=[*odds.values(), empty])[0]
-    return None if upgrade_id is None else dict(UPGRADES[upgrade_id])
+    left = available_upgrades(owned)
+    offers = []
+    while left and len(offers) < CHEST_SIZE:
+        odds = odds_among(left)
+        empty = max(0.0, 1 - sum(odds.values()))
+        upgrade_id = rng.choices([*odds, None], weights=[*odds.values(), empty])[0]
+        if upgrade_id is None:
+            break   # only Insurance was left, and it didn't come up
+        offers.append(dict(UPGRADES[upgrade_id]))
+        left = [upgrade for upgrade in left if upgrade["id"] != upgrade_id]
+    return offers

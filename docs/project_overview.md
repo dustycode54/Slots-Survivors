@@ -6,7 +6,7 @@
 
 ## Overview
 
-**Slots Survivors** is a single-player rogue-like built around a slot machine. There is no betting and no currency to lose. Each pull of the lever adds points based on the symbols rolled. Each round has a **quota**. If the player meets it, they survive to the next round and open a chest holding a random upgrade. If they miss it, the run ends.
+**Slots Survivors** is a single-player rogue-like built around a slot machine. There is no betting and no currency to lose. Each pull of the lever adds points based on the symbols rolled. Each round has a **quota**. If the player meets it, they survive to the next round and open a chest holding three random upgrades, and keep one. If they miss it, the run ends.
 
 The game runs locally on the player's machine. No hosting, networking, or accounts are needed.
 
@@ -20,7 +20,7 @@ The project also **shows off core data structures** (sets, lists, dictionaries, 
 | -------------- | ---------- | ---------------------------------------------------------- |
 | Language       | Python 3   | All game logic, state, and scoring                         |
 | Rendering / UI | pygame     | Window, drawing shapes and text, input handling, game loop |
-| Randomness     | `random` (stdlib) | Reel spins, weighted symbol selection, the chest's upgrade |
+| Randomness     | `random` (stdlib) | Reel spins, weighted symbol selection, the chest's upgrades |
 
 - **Platform:** Local desktop (macOS / Windows / Linux, wherever Python and pygame run)
 - **Dependencies:** `pygame` only. Everything else comes from the Python standard library.
@@ -50,8 +50,8 @@ Start Run
      Yes         No
       │          │
       ▼          ▼
- Open the     Game Over
- chest        (Restart / Quit)
+ Open chest,  Game Over
+ pick 1 of 3  (Restart / Quit)
       │
       ▼
  Round N+1 (higher quota)
@@ -65,15 +65,15 @@ Start Run
 ### Quota
 - Each round has a target score that the player must reach.
 - The quota **goes up each round** so that upgrades become necessary to survive.
-- **Decided (balanced in T6.1):** the quota jumps by 40 after round 1, and every jump after that is 14% bigger than the one before, rounded to 5s: 100, 140, 185, 240, 295, 365, … (see `SlotGame.SetTarget`).
-- This makes every round harder to clear than the one before. Counting every possible spin and chest (with the chest odds below), the chance of clearing a round you've reached is about:
+- **Decided (balanced in T6.1):** the quota jumps by 55 after round 1, and every jump after that is 10% bigger than the one before, rounded to 5s: 100, 155, 215, 280, 355, 435, … (see `SlotGame.SetTarget`).
+- This makes every round harder to clear than the one before. Counting every possible spin and chest (with the chest odds below), for a player who picks well (Insurance whenever it's offered, otherwise the upgrade that helps most with the next quota), the chance of clearing a round they've reached is about:
 
   | Round | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 |
   | ----- | - | - | - | - | - | - | - | - | - | -- | -- | -- | -- | -- | -- |
-  | Quota | 100 | 140 | 185 | 240 | 295 | 365 | 440 | 530 | 630 | 745 | 875 | 1020 | 1190 | 1385 | 1605 |
-  | Clear chance | 99% | 92% | 82% | 69% | 64% | 57% | 52% | 47% | 41% | 36% | 24% | 15% | 10% | 6% | 4% |
+  | Quota | 100 | 155 | 215 | 280 | 355 | 435 | 525 | 620 | 730 | 845 | 975 | 1120 | 1275 | 1450 | 1640 |
+  | Clear chance | 99% | 93% | 80% | 71% | 62% | 58% | 54% | 48% | 43% | 35% | 22% | 14% | 9% | 6% | 5% |
 
-  A run clears about 4 rounds on average. About 19% of runs get past round 6, 5% past round 8 and 0.7% past round 10. From round 14 on, nearly everyone who survives does it with Insurance.
+  A run clears about 4 rounds on average. About 19% of runs get past round 6, 5% past round 8 and 0.75% past round 10. Picking matters: a player who picks at random gets past round 6 in only about 4% of runs. From round 14 on, nearly everyone who survives does it with Insurance.
 
 ### Win / Lose Conditions
 - **Pass:** round score ≥ quota, so the player moves to the upgrade screen and then the next round.
@@ -102,31 +102,40 @@ Start Run
 
 ## Upgrades & Skill Tree
 
-After each round the player passes, they **open a chest**. There is no choosing: a strip of upgrade cards spins past a marker and stops on one random upgrade they don't own yet, timed to a case-opening sound.
+After each round the player passes, they **open a chest**. A strip of upgrade cards spins under three yellow markers, timed to a case-opening sound, and stops with **three different random upgrades** they can still get, one under each marker. The player picks one (click it, or press 1, 2 or 3).
 
 The more an upgrade helps the player clear a round, the **rarer** it is. Each card's bottom edge shows its rarity: blue common, purple uncommon, pink rare, gold legendary.
 
 ### Upgrades
-| Upgrade              | Effect                                       | Rarity    | Chance in the first chest |
-| -------------------- | -------------------------------------------- | --------- | ------------------------- |
-| Cherry Picker        | Cherries are worth +5 points                 | Common    | 15% |
-| Lemonade Stand       | Lemons score 15 (was 10)                     | Common    | 15% |
-| Diamond Mine         | Diamonds appear more frequently              | Common    | 15% |
-| Seventh Heaven       | Sevens appear twice as often                 | Common    | 15% |
-| Lucky Sevens         | 7s score double                              | Uncommon  | 9% |
-| Bell Ringer          | Bells pay ×2                                 | Uncommon  | 9% |
-| Wild Card            | Adds a Wild symbol that matches anything     | Uncommon  | 9% |
-| Extra Pull           | +1 roll per round                            | Rare      | 5% |
-| Fruit Salad          | Cherries and lemons pay ×2                   | Rare      | 5% |
-| Insurance            | Survive one missed quota, then it's used up  | Legendary | 3% |
+| Upgrade              | Effect                                       | Rarity    | Needs first | Chance per card in the first chest |
+| -------------------- | -------------------------------------------- | --------- | ----------- | ------------------------- |
+| Cherry Picker        | Cherries are worth +5 points                 | Common    | none | 19% |
+| Lemonade Stand       | Lemons score 15 (was 10)                     | Common    | none | 19% |
+| Diamond Mine         | Diamonds appear more frequently              | Common    | none | 19% |
+| Seventh Heaven       | Sevens appear twice as often                 | Common    | Lucky Sevens | locked |
+| Lucky Sevens         | 7s score double                              | Uncommon  | none | 11% |
+| Bell Ringer          | Bells pay ×2                                 | Uncommon  | none | 11% |
+| Wild Card            | Adds a Wild symbol that matches anything     | Uncommon  | none | 11% |
+| Extra Pull           | +1 roll per round                            | Rare      | none | 7% |
+| Fruit Salad          | Cherries and lemons pay ×2                   | Rare      | Cherry Picker and Lemonade Stand | locked |
+| Insurance            | Survive one missed quota, then it's used up  | Legendary | none | 3% |
 
-- As the player collects upgrades, the ones left get likelier, except **Insurance**, which is always 3%. Once it's the only upgrade left, most chests are empty.
+- Each of the three cards is drawn with these chances from the upgrades not already in the chest, so they're always different. Near the end of a run a chest can hold fewer.
+- As the player collects upgrades, the ones left get likelier, except **Insurance**, which is always 3% per card (it's in about 1 chest in 12). Once it's the only upgrade left, most chests are empty.
 - While the player has Insurance, an **Insured** badge shows beside the machine. Once it saves them it's gone, and a later chest can give them another.
 
 ### Skill Tree Structure
-- Some upgrades only unlock after the player owns earlier ones (e.g. *Lucky Sevens II* needs *Lucky Sevens*).
-- Upgrades the player already owns (or that are maxed out) are left out of future chests.
-- **Proposed (Member 2 to confirm):** a pool of upgrades with prerequisites, stored as a directed graph. An upgrade can need more than one earlier upgrade, so it isn't strictly a tree.
+- **Decided:** the upgrades form a **directed graph**. Each upgrade's `requires` list holds the upgrades it needs, so every edge runs from a needed upgrade to the one it unlocks:
+
+  ```
+  Lucky Sevens  ──► Seventh Heaven
+  Cherry Picker ──┐
+                  ├──► Fruit Salad
+  Lemonade Stand ─┘
+  ```
+
+- Fruit Salad needs two earlier upgrades, so the graph isn't strictly a tree. The edges never go in a circle, so every upgrade can be unlocked.
+- A chest only holds an upgrade the player doesn't own yet and whose prerequisites they all own (`is_available` in `src/upgrades.py`).
 
 ---
 
@@ -139,7 +148,7 @@ A main goal of the project is to use a range of data structures, each in a place
 | **Set**        | Player's unlocked upgrades | Fast membership checks ("does the player own X?"), no duplicates |
 | **List**       | Reel strips, chest contents, random selection pools | Ordered, indexable, works well with `random.choice` / `random.choices` |
 | **Dictionary** | Player stats (`"Round"`, `"Pulls Left"`, `"Round Points"`), symbol stats (`{"7": {"score": 50, "weight": 2}}`) | Named lookups for values that change during a run |
-| **Tree / Graph** *(possible)* | Upgrade skill tree and its prerequisites | Models the parent and child links between upgrades |
+| **Directed graph** | Upgrade prerequisites (`requires` in `UPGRADES`) | Each upgrade points back to the upgrades it needs; one can need several |
 | **Queue / Stack** *(possible)* | Roll history, animation events, or an undo log | Ordered processing of events |
 
 ### Example Shapes
@@ -198,9 +207,9 @@ First-pass answers (T0.3). Any of these can change during balancing.
 
 | Question | Answer |
 | -------- | ------ |
-| How should the quota scale from round to round? | Faster each round: each jump is 14% bigger than the last (100, 140, 185, 240, …), so round 15 is nearly impossible |
+| How should the quota scale from round to round? | Faster each round: each jump is 10% bigger than the last (100, 155, 215, 280, …), so round 15 is nearly impossible |
 | Exact scoring and payout rules | Every symbol scores; pair × 2, three of a kind × 3, then upgrade multipliers |
 | Number of reels and paylines | 3 reels, 1 payline |
 | Endless mode or a fixed number of rounds? | Endless, played for a high score |
-| How many upgrade choices are offered per round? | None: each survived round gives a chest with one random upgrade |
-| Branching tree or pool with prerequisites? | **Proposed:** pool with prerequisites (directed graph). Member 2 to confirm |
+| How many upgrade choices are offered per round? | Three: each survived round gives a chest with three different random upgrades, and the player keeps one |
+| Branching tree or pool with prerequisites? | Pool with prerequisites, stored as a directed graph: Seventh Heaven needs Lucky Sevens; Fruit Salad needs Cherry Picker and Lemonade Stand |
