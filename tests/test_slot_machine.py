@@ -107,3 +107,48 @@ class TestSlotMachine(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# Explaining a spin's score (shown to the player under the machine)
+
+import itertools as _itertools
+
+from src.slot_machine import explain_spin
+from src.upgrades import UPGRADES
+
+
+def _owned_sets():
+    ids = sorted(UPGRADES)
+    yield set()
+    for upgrade_id in ids:
+        yield {upgrade_id}
+    yield set(ids)
+    yield {"cherry_picker", "lemonade_stand", "fruit_salad", "wild_card"}
+
+
+def test_explain_spin_total_matches_real_score():
+    for owned in _owned_sets():
+        stats, multipliers = stats_for_run(owned)
+        for results in _itertools.product(list(stats), repeat=3):
+            explained = explain_spin(list(results), owned)
+            assert explained["total"] == score_spin(list(results), multipliers, stats), (results, owned)
+            assert sorted(r for g in explained["groups"] for r in g["reels"]) == [0, 1, 2]
+
+
+def test_explain_spin_names_the_upgrades():
+    explained = explain_spin(["cherry", "cherry", "lemon"], {"cherry_picker", "lemonade_stand", "fruit_salad"})
+    cherry, lemon = explained["groups"]
+    assert cherry["symbol"] == "cherry" and cherry["reels"] == [0, 1]
+    assert cherry["score"] == 10 and cherry["score_upgrades"] == ["Cherry Picker"]
+    assert cherry["match"] == 2 and cherry["multipliers"] == [("Fruit Salad", 2)]
+    assert cherry["points"] == 80
+    assert lemon["score_upgrades"] == ["Lemonade Stand"] and lemon["points"] == 30
+    assert explained["total"] == 110
+
+
+def test_explain_spin_shows_what_a_wild_became():
+    explained = explain_spin([WILD, "seven", "seven"], {"wild_card", "lucky_sevens"})
+    (group,) = explained["groups"]
+    assert group["symbol"] == "seven" and group["wild_reels"] == [0]
+    assert group["count"] == 3 and group["match"] == 3
+    assert explained["total"] == 900

@@ -607,3 +607,68 @@ def test_opening_the_chest_then_picking_an_upgrade(ui):
     now[0] += ROULETTE_REVEAL_TIME * 1000
     ui.draw()
     assert ui.handle_event(key(pygame.K_RETURN)) == (CLAIM_UPGRADE_ACTION, "fruit_salad")
+
+
+# Score breakdown under the machine
+
+from src.slot_machine import explain_spin
+from src.ui import breakdown_line_parts, breakdown_total_time
+
+
+def test_breakdown_line_parts_read_like_the_math():
+    group = explain_spin(["seven", "seven", "seven"], {"lucky_sevens"})["groups"][0]
+    text = "".join(part for part, _ in breakdown_line_parts(group))
+    assert text == "50 × 3  ×3 triple  ×2 Lucky Sevens  = 900"
+    kinds = [kind for _, kind in breakdown_line_parts(group)]
+    assert "match" in kinds and "upgrade" in kinds
+
+
+def test_breakdown_line_for_a_lone_symbol_is_just_its_points():
+    groups = explain_spin(["bell", "diamond", "lemon"])["groups"]
+    assert [breakdown_line_parts(g) for g in groups] == [[("20", "base")], [("35", "base")], [("10", "base")]]
+
+
+def test_breakdown_line_mentions_a_wild():
+    group = explain_spin(["wild", "bell", "bell"], {"wild_card"})["groups"][0]
+    assert breakdown_line_parts(group)[-1] == ("  (Wild = Bell)", "note")
+
+
+def test_breakdown_shows_after_reels_stop_and_draws(ui):
+    now = fake_clock(ui)
+    ui.set_screen(PLAYING_SCREEN)
+    breakdown = explain_spin(["cherry", "cherry", "lemon"], {"cherry_picker"})
+    ui.start_spin(["cherry", "cherry", "lemon"], breakdown)
+    duration_ms = ui.reel_spin.duration * 1000
+    now[0] = duration_ms / 2
+    assert ui.breakdown_time() is None          # nothing to explain mid-spin
+    for extra in (0, 150, 500, 1000, 3000):     # lines appearing, reels flashing, total popping
+        now[0] = duration_ms + extra
+        ui.draw()
+    assert ui.breakdown_time() > 0
+
+
+def test_last_pull_holds_long_enough_to_read_the_breakdown(ui):
+    now = fake_clock(ui)
+    ui.set_screen(PLAYING_SCREEN)
+    breakdown = explain_spin(["bell", "diamond", "lemon"])
+    ui.start_spin(["bell", "diamond", "lemon"], breakdown)
+    ui.sync_with_game_state("Pick Upgrade")
+    duration_ms = ui.reel_spin.duration * 1000
+    hold = ui.result_hold_time()
+    assert hold > breakdown_total_time(3) >= RESULT_HOLD_TIME
+
+    now[0] = duration_ms + RESULT_HOLD_TIME * 1000 + 1
+    ui.draw()
+    assert ui.current_screen == PLAYING_SCREEN  # still reading
+    now[0] = duration_ms + hold * 1000 + 1
+    ui.draw()
+    assert ui.current_screen == UPGRADE_SCREEN
+    assert ui.score_breakdown is None           # the next round starts clean
+
+
+def test_spin_without_breakdown_explains_nothing(ui):
+    fake_clock(ui)
+    ui.set_screen(PLAYING_SCREEN)
+    ui.start_spin(["seven", "bell", "lemon"])
+    assert ui.score_breakdown is None
+    assert ui.result_hold_time() == RESULT_HOLD_TIME
