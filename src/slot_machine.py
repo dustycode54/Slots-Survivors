@@ -1,6 +1,7 @@
 # Slots Survivors
 # Aurora - Slot Machine and Scoring System
 
+import itertools
 import random
 
 # Dictionary storing the score and weight of each symbol
@@ -13,6 +14,11 @@ symbol_stats = {
     "diamond": {"score": 35, "weight": 3},
     "seven": {"score": 50, "weight": 2}
 }
+
+# The Wild symbol only appears once the player owns the Wild Card upgrade.
+# It matches anything: it scores as whichever symbol earns the most points.
+WILD = "wild"
+WILD_WEIGHT = 2
 # Randomly select symbols for each reel
 def spin_reels(num_reels=3, stats=None, rng=None):
 
@@ -46,6 +52,15 @@ def score_spin(results, multipliers=None, stats=None):
 
     if multipliers is None:
         multipliers = {}
+
+    # A Wild matches anything: try it as every symbol and keep the best score
+    if WILD in results:
+        others = [symbol for symbol in results if symbol != WILD]
+        symbols = [name for name in stats if name != WILD]
+        best = 0
+        for stand_ins in itertools.product(symbols, repeat=len(results) - len(others)):
+            best = max(best, score_spin(others + list(stand_ins), multipliers, stats))
+        return best
 
     # Dictionary to count matching symbols
     counts = {}
@@ -91,9 +106,13 @@ def stats_for_run(owned, cherry_bonus=5, diamond_bonus=2):
     for name in symbol_stats:
         stats[name] = symbol_stats[name].copy()
 
+    # Multiply a symbol's points, on top of any other multiplier it already has
+    def multiply(symbol, amount):
+        multipliers[symbol] = multipliers.get(symbol, 1) * amount
+
     # Double the score of sevens
     if "lucky_sevens" in owned:
-        multipliers["seven"] = 2
+        multiply("seven", 2)
 
     # Increase the chance of getting diamonds
     if "diamond_mine" in owned:
@@ -102,6 +121,27 @@ def stats_for_run(owned, cherry_bonus=5, diamond_bonus=2):
     # Increase the score of cherries
     if "cherry_picker" in owned:
         stats["cherry"]["score"] += cherry_bonus
+
+    # Lemons are worth 15 instead of 10
+    if "lemonade_stand" in owned:
+        stats["lemon"]["score"] = 15
+
+    # Double the score of bells
+    if "bell_ringer" in owned:
+        multiply("bell", 2)
+
+    # Sevens appear twice as often
+    if "seventh_heaven" in owned:
+        stats["seven"]["weight"] *= 2
+
+    # Double the score of cherries and lemons
+    if "fruit_salad" in owned:
+        multiply("cherry", 2)
+        multiply("lemon", 2)
+
+    # Add the Wild symbol to the reels
+    if "wild_card" in owned:
+        stats[WILD] = {"score": 0, "weight": WILD_WEIGHT}
 
     return stats, multipliers
 

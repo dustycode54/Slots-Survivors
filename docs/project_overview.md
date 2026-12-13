@@ -6,7 +6,7 @@
 
 ## Overview
 
-**Slots Survivors** is a single-player rogue-like built around a slot machine. There is no betting and no currency to lose. Each pull of the lever adds points based on the symbols rolled. Each round has a **quota**. If the player meets it, they survive to the next round and pick an upgrade. If they miss it, the run ends.
+**Slots Survivors** is a single-player rogue-like built around a slot machine. There is no betting and no currency to lose. Each pull of the lever adds points based on the symbols rolled. Each round has a **quota**. If the player meets it, they survive to the next round and open a chest holding a random upgrade. If they miss it, the run ends.
 
 The game runs locally on the player's machine. No hosting, networking, or accounts are needed.
 
@@ -20,7 +20,7 @@ The project also **shows off core data structures** (sets, lists, dictionaries, 
 | -------------- | ---------- | ---------------------------------------------------------- |
 | Language       | Python 3   | All game logic, state, and scoring                         |
 | Rendering / UI | pygame     | Window, drawing shapes and text, input handling, game loop |
-| Randomness     | `random` (stdlib) | Reel spins, weighted symbol selection, upgrade offers |
+| Randomness     | `random` (stdlib) | Reel spins, weighted symbol selection, the chest's upgrade |
 
 - **Platform:** Local desktop (macOS / Windows / Linux, wherever Python and pygame run)
 - **Dependencies:** `pygame` only. Everything else comes from the Python standard library.
@@ -50,8 +50,8 @@ Start Run
      Yes         No
       │          │
       ▼          ▼
- Choose an    Game Over
- upgrade      (Restart / Quit)
+ Open the     Game Over
+ chest        (Restart / Quit)
       │
       ▼
  Round N+1 (higher quota)
@@ -65,7 +65,15 @@ Start Run
 ### Quota
 - Each round has a target score that the player must reach.
 - The quota **goes up each round** so that upgrades become necessary to survive.
-- **Decided:** the quota grows linearly, `100 + 50 × (round − 1)`: 100, 150, 200, … (see `SlotGame.SetTarget`). May be retuned in balancing (T6.1).
+- **Decided (balanced in T6.1):** the quota jumps by 40 after round 1, and every jump after that is 14% bigger than the one before, rounded to 5s: 100, 140, 185, 240, 295, 365, … (see `SlotGame.SetTarget`).
+- This makes every round harder to clear than the one before. Counting every possible spin and chest (with the chest odds below), the chance of clearing a round you've reached is about:
+
+  | Round | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 |
+  | ----- | - | - | - | - | - | - | - | - | - | -- | -- | -- | -- | -- | -- |
+  | Quota | 100 | 140 | 185 | 240 | 295 | 365 | 440 | 530 | 630 | 745 | 875 | 1020 | 1190 | 1385 | 1605 |
+  | Clear chance | 99% | 92% | 82% | 69% | 64% | 57% | 52% | 47% | 41% | 36% | 24% | 15% | 10% | 6% | 4% |
+
+  A run clears about 4 rounds on average. About 19% of runs get past round 6, 5% past round 8 and 0.7% past round 10. From round 14 on, nearly everyone who survives does it with Insurance.
 
 ### Win / Lose Conditions
 - **Pass:** round score ≥ quota, so the player moves to the upgrade screen and then the next round.
@@ -94,20 +102,30 @@ Start Run
 
 ## Upgrades & Skill Tree
 
-After each round the player passes, they **choose one upgrade** from a small set of randomly offered options taken from a skill tree.
+After each round the player passes, they **open a chest**. There is no choosing: a strip of upgrade cards spins past a marker and stops on one random upgrade they don't own yet, timed to a case-opening sound.
 
-### Example Upgrades
-| Upgrade              | Effect                                       |
-| -------------------- | -------------------------------------------- |
-| Extra Pull           | +1 roll per round                            |
-| Lucky Sevens         | 7s score double                              |
-| Diamond Mine         | Diamonds appear more frequently              |
-| Cherry Picker        | Cherries are worth +X points                 |
-| *(more to come)*     |                                              |
+The more an upgrade helps the player clear a round, the **rarer** it is. Each card's bottom edge shows its rarity: blue common, purple uncommon, pink rare, gold legendary.
+
+### Upgrades
+| Upgrade              | Effect                                       | Rarity    | Chance in the first chest |
+| -------------------- | -------------------------------------------- | --------- | ------------------------- |
+| Cherry Picker        | Cherries are worth +5 points                 | Common    | 15% |
+| Lemonade Stand       | Lemons score 15 (was 10)                     | Common    | 15% |
+| Diamond Mine         | Diamonds appear more frequently              | Common    | 15% |
+| Seventh Heaven       | Sevens appear twice as often                 | Common    | 15% |
+| Lucky Sevens         | 7s score double                              | Uncommon  | 9% |
+| Bell Ringer          | Bells pay ×2                                 | Uncommon  | 9% |
+| Wild Card            | Adds a Wild symbol that matches anything     | Uncommon  | 9% |
+| Extra Pull           | +1 roll per round                            | Rare      | 5% |
+| Fruit Salad          | Cherries and lemons pay ×2                   | Rare      | 5% |
+| Insurance            | Survive one missed quota, then it's used up  | Legendary | 3% |
+
+- As the player collects upgrades, the ones left get likelier, except **Insurance**, which is always 3%. Once it's the only upgrade left, most chests are empty.
+- While the player has Insurance, an **Insured** badge shows beside the machine. Once it saves them it's gone, and a later chest can give them another.
 
 ### Skill Tree Structure
 - Some upgrades only unlock after the player owns earlier ones (e.g. *Lucky Sevens II* needs *Lucky Sevens*).
-- Upgrades the player already owns (or that are maxed out) are left out of future offers.
+- Upgrades the player already owns (or that are maxed out) are left out of future chests.
 - **Proposed (Member 2 to confirm):** a pool of upgrades with prerequisites, stored as a directed graph. An upgrade can need more than one earlier upgrade, so it isn't strictly a tree.
 
 ---
@@ -119,7 +137,7 @@ A main goal of the project is to use a range of data structures, each in a place
 | Data Structure | Where It's Used | Why It Fits |
 | -------------- | --------------- | ----------- |
 | **Set**        | Player's unlocked upgrades | Fast membership checks ("does the player own X?"), no duplicates |
-| **List**       | Reel strips, upgrade offers, random selection pools | Ordered, indexable, works well with `random.choice` / `random.choices` |
+| **List**       | Reel strips, chest contents, random selection pools | Ordered, indexable, works well with `random.choice` / `random.choices` |
 | **Dictionary** | Player stats (`"Round"`, `"Pulls Left"`, `"Round Points"`), symbol stats (`{"7": {"score": 50, "weight": 2}}`) | Named lookups for values that change during a run |
 | **Tree / Graph** *(possible)* | Upgrade skill tree and its prerequisites | Models the parent and child links between upgrades |
 | **Queue / Stack** *(possible)* | Roll history, animation events, or an undo log | Ordered processing of events |
@@ -180,9 +198,9 @@ First-pass answers (T0.3). Any of these can change during balancing.
 
 | Question | Answer |
 | -------- | ------ |
-| How should the quota scale from round to round? | Linear: `100 + 50 × (round − 1)` |
+| How should the quota scale from round to round? | Faster each round: each jump is 14% bigger than the last (100, 140, 185, 240, …), so round 15 is nearly impossible |
 | Exact scoring and payout rules | Every symbol scores; pair × 2, three of a kind × 3, then upgrade multipliers |
 | Number of reels and paylines | 3 reels, 1 payline |
 | Endless mode or a fixed number of rounds? | Endless, played for a high score |
-| How many upgrade choices are offered per round? | **Proposed: 3** (fewer if not enough upgrades are left). Member 2 to confirm |
+| How many upgrade choices are offered per round? | None: each survived round gives a chest with one random upgrade |
 | Branching tree or pool with prerequisites? | **Proposed:** pool with prerequisites (directed graph). Member 2 to confirm |

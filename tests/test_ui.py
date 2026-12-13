@@ -4,6 +4,7 @@ import pytest
 
 # Use pygame's "dummy" video driver so tests run without opening a real window
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+os.environ.setdefault("SDL_AUDIODRIVER", "dummy")   # and no sound
 
 pygame = pytest.importorskip("pygame")
 
@@ -292,9 +293,6 @@ from src.ui import (
     CONTINUE_ACTION,
     CONTINUE_BUTTON_RECT,
     GAME_OVER_QUIT_BUTTON_RECT,
-    MAX_UPGRADE_CARDS,
-    PICK_UPGRADE_ACTION,
-    PLACEHOLDER_UPGRADE_OFFERS,
     PULL_ACTION,
     QUIT_ACTION,
     RESTART_ACTION,
@@ -302,7 +300,6 @@ from src.ui import (
     START_ACTION,
     START_BUTTON_RECT,
     TITLE_QUIT_BUTTON_RECT,
-    upgrade_card_rects,
     wrap_text,
 )
 
@@ -350,49 +347,18 @@ def test_buttons_only_work_on_their_own_screen(ui):
     assert ui.handle_event(click(LEVER_RECT.center)) is None
 
 
-def test_upgrade_cards_click_and_number_keys(ui):
+def test_empty_chest_shows_continue(ui):
+    # Nothing came out of the chest: just a Continue button
+    from src.upgrades import UPGRADES
     ui.set_screen(UPGRADE_SCREEN)
-    ui.set_upgrade_offers(PLACEHOLDER_UPGRADE_OFFERS)
-    rects = upgrade_card_rects(len(PLACEHOLDER_UPGRADE_OFFERS))
-    number_keys = (pygame.K_1, pygame.K_2, pygame.K_3)
-    for offer, rect, number_key in zip(PLACEHOLDER_UPGRADE_OFFERS, rects, number_keys):
-        expected = (PICK_UPGRADE_ACTION, offer["id"])
-        assert ui.handle_event(click(rect.center)) == expected
-        assert ui.handle_event(key(number_key)) == expected
-
-
-def test_fewer_offers_than_cards(ui):
-    ui.set_screen(UPGRADE_SCREEN)
-    ui.set_upgrade_offers(PLACEHOLDER_UPGRADE_OFFERS[:1])
-    assert ui.handle_event(key(pygame.K_1)) == (PICK_UPGRADE_ACTION, PLACEHOLDER_UPGRADE_OFFERS[0]["id"])
-    assert ui.handle_event(key(pygame.K_2)) is None
-    ui.draw()
-
-
-def test_no_offers_shows_continue(ui):
-    ui.set_screen(UPGRADE_SCREEN)
-    ui.set_upgrade_offers([])
+    ui.set_chest(None, [])
+    assert ui.empty_chest_text == "No upgrades left to unlock."
     assert ui.handle_event(click(CONTINUE_BUTTON_RECT.center)) == CONTINUE_ACTION
     assert ui.handle_event(key(pygame.K_RETURN)) == CONTINUE_ACTION
-    assert ui.handle_event(key(pygame.K_1)) is None
     ui.draw()
-
-
-def test_set_upgrade_offers_validation(ui):
-    with pytest.raises(ValueError):
-        ui.set_upgrade_offers(PLACEHOLDER_UPGRADE_OFFERS * 2)  # too many to fit
-    with pytest.raises(ValueError, match="description"):
-        ui.set_upgrade_offers([{"id": "x", "name": "X"}])
-
-
-def test_upgrade_cards_fit_on_screen():
-    window = pygame.Rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT)
-    for count in range(1, MAX_UPGRADE_CARDS + 1):
-        rects = upgrade_card_rects(count)
-        for rect in rects:
-            assert window.contains(rect)
-        for left, right in zip(rects, rects[1:]):
-            assert left.right < right.left
+    ui.set_chest(None, [UPGRADES["insurance"]])   # only insurance was left, and it didn't come up
+    assert "empty" in ui.empty_chest_text
+    assert ui.clickables() == [(CONTINUE_BUTTON_RECT, CONTINUE_ACTION)]
 
 
 def test_game_over_input(ui):
@@ -433,8 +399,11 @@ def test_wrap_text(ui):
 
 def test_click_through_a_whole_run(ui):
     # "Done when: you can click through every screen" - using the real
-    # SlotGame and slot machine, driven only by clicks the UI reports.
+    # SlotGame, slot machine and upgrades, driven only by clicks the UI reports.
     from src.slot_machine import play_spin
+    from src.ui import CHEST_RECT, CLAIM_BUTTON_RECT, ROULETTE_REVEAL_TIME
+    from src.upgrades import UPGRADES, available_upgrades
+    now = fake_clock(ui)
     game = SlotGame()
     seen = set()
 
@@ -451,6 +420,9 @@ def test_click_through_a_whole_run(ui):
             results, points = play_spin(game.OwnedUpgrades)
             game.PullLever(points)
             ui.set_spin_result(results)
+            if game.State == "Pick Upgrade":
+                # Not insurance, so the next missed quota really ends the run
+                ui.set_chest(UPGRADES["lucky_sevens"], available_upgrades(game.OwnedUpgrades))
         elif isinstance(action, tuple):
             game.OwnedUpgrades.add(action[1])
             game.NextRound()
@@ -463,8 +435,11 @@ def test_click_through_a_whole_run(ui):
     while ui.current_screen == PLAYING_SCREEN:
         do(ui.handle_event(click(LEVER_RECT.center)))
     assert ui.current_screen == UPGRADE_SCREEN
-    do(ui.handle_event(click(upgrade_card_rects(3)[0].center)))
+    do(ui.handle_event(click(CHEST_RECT.center)))       # opens the chest...
+    now[0] += ROULETTE_REVEAL_TIME * 1000               # ...and once the prize is revealed
+    do(ui.handle_event(click(CLAIM_BUTTON_RECT.center)))  # carry on with it
     assert ui.current_screen == PLAYING_SCREEN
+    assert "lucky_sevens" in game.OwnedUpgrades
     game.PlayerStats["Target Score"] = 10**9
     while ui.current_screen == PLAYING_SCREEN:
         do(ui.handle_event(click(LEVER_RECT.center)))
@@ -473,3 +448,137 @@ def test_click_through_a_whole_run(ui):
     assert ui.current_screen == PLAYING_SCREEN
     assert seen == set(SCREENS)
     assert ui.handle_event(key(pygame.K_ESCAPE)) == QUIT_ACTION
+
+
+# ----- T6.3: reel spin --------------------------------------------------------
+
+from src.ui import RESULT_HOLD_TIME
+
+
+def fake_clock(ui):
+    """Make the UI read the time from a list we control: now[0] is in milliseconds."""
+    now = [0]
+    ui.get_time = lambda: now[0]
+    return now
+
+
+def test_start_spin_spins_until_the_reels_stop(ui):
+    now = fake_clock(ui)
+    ui.set_screen(PLAYING_SCREEN)
+    ui.start_spin(["seven", "bell", "lemon"])
+    assert ui.spin_result == ["seven", "bell", "lemon"]
+    assert ui.is_spinning()
+    now[0] = ui.reel_spin.duration * 1000 - 1
+    assert ui.is_spinning()
+    now[0] += 2
+    assert not ui.is_spinning()
+
+
+def test_lever_ignored_while_reels_spin(ui):
+    now = fake_clock(ui)
+    ui.set_screen(PLAYING_SCREEN)
+    ui.start_spin(["seven", "bell", "lemon"])
+    assert ui.handle_event(click(LEVER_RECT.center)) is None
+    assert ui.handle_event(key(pygame.K_SPACE)) is None
+    assert ui.handle_event(key(pygame.K_ESCAPE)) == QUIT_ACTION  # quitting still works
+    now[0] = ui.reel_spin.duration * 1000 + 1
+    assert ui.handle_event(key(pygame.K_SPACE)) == PULL_ACTION
+
+
+def test_hud_and_screen_wait_for_the_reels(ui):
+    now = fake_clock(ui)
+    ui.set_screen(PLAYING_SCREEN)
+    before = dict(PLACEHOLDER_PLAYER_STATS)
+    after = dict(PLACEHOLDER_PLAYER_STATS, **{"Pulls Left": 0, "Round Points": 300})
+    ui.set_player_stats(before)
+
+    # The main loop pulls the last lever of the round and reports the outcome right away
+    ui.start_spin(["seven", "seven", "seven"])
+    duration_ms = ui.reel_spin.duration * 1000
+    ui.set_player_stats(after)
+    ui.sync_with_game_state("Pick Upgrade")
+    for ms in (0, 200, duration_ms / 2):   # the lever swinging, then the reels mid-spin
+        now[0] = ms
+        ui.draw()
+    assert ui.player_stats == before          # the score isn't given away mid-spin
+    assert ui.current_screen == PLAYING_SCREEN
+
+    now[0] = duration_ms + 1                  # reels stopped: the HUD catches up
+    ui.draw()
+    assert ui.player_stats == after
+    assert ui.current_screen == PLAYING_SCREEN  # the result stays on screen for a moment
+
+    now[0] = duration_ms + RESULT_HOLD_TIME * 1000 + 1
+    ui.draw()
+    assert ui.current_screen == UPGRADE_SCREEN
+    assert not ui.is_spinning()
+
+
+def test_set_spin_result_ends_a_spin_at_once(ui):
+    fake_clock(ui)
+    ui.set_screen(PLAYING_SCREEN)
+    ui.start_spin(["seven", "bell", "lemon"])
+    stats = dict(PLACEHOLDER_PLAYER_STATS, Round=5)
+    ui.set_player_stats(stats)
+    ui.set_spin_result(["cherry", "cherry", "cherry"])
+    assert not ui.is_spinning()
+    assert ui.spin_result == ["cherry", "cherry", "cherry"]
+    assert ui.player_stats == stats
+
+
+def test_insurance_badge_waits_for_the_reels(ui):
+    # On the last pull insurance gets used up, but the badge stays until the reels stop
+    now = fake_clock(ui)
+    ui.set_screen(PLAYING_SCREEN)
+    ui.set_insurance(True)
+    ui.start_spin(["seven", "bell", "lemon"])
+    ui.set_insurance(False)
+    now[0] = 500
+    ui.draw()
+    assert ui.insurance
+    now[0] = ui.reel_spin.duration * 1000
+    ui.draw()   # fading away
+    assert not ui.insurance
+
+
+# ----- Upgrade chest -----------------------------------------------------------
+
+from src.ui import (
+    CHEST_RECT,
+    CLAIM_BUTTON_RECT,
+    CLAIM_UPGRADE_ACTION,
+    ROULETTE_REVEAL_TIME,
+    ROULETTE_START_TIME,
+)
+from src.upgrades import UPGRADES, available_upgrades
+
+
+def test_set_chest_validation(ui):
+    contents = available_upgrades(set())
+    with pytest.raises(ValueError, match="description"):
+        ui.set_chest({"id": "x", "name": "X"}, contents)
+    with pytest.raises(ValueError, match="contents"):
+        ui.set_chest(UPGRADES["insurance"], [UPGRADES["bell_ringer"]])
+
+
+def test_opening_the_chest_then_claiming_the_prize(ui):
+    now = fake_clock(ui)
+    ui.set_screen(UPGRADE_SCREEN)
+    ui.set_chest(UPGRADES["bell_ringer"], available_upgrades(set()))
+    ui.draw()
+    assert ui.handle_event(click(CHEST_RECT.center)) is None   # opening isn't reported
+    assert ui.chest_time() == 0
+
+    # Nothing to do while the strip spins
+    for ms in (500, ROULETTE_START_TIME * 1000 + 500):   # the lock rattling, then the strip racing past
+        now[0] = ms
+        ui.draw()
+    assert ui.handle_event(key(pygame.K_RETURN)) is None
+    assert ui.handle_event(click(CLAIM_BUTTON_RECT.center)) is None
+    assert ui.handle_event(click(CHEST_RECT.center)) is None
+    assert ui.chest.opened_ms == 0   # clicking it again doesn't start it over
+
+    now[0] = ROULETTE_REVEAL_TIME * 1000
+    ui.draw()
+    assert ui.handle_event(click(CLAIM_BUTTON_RECT.center)) == (CLAIM_UPGRADE_ACTION, "bell_ringer")
+    assert ui.handle_event(key(pygame.K_RETURN)) == (CLAIM_UPGRADE_ACTION, "bell_ringer")
