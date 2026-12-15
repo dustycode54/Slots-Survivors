@@ -1,0 +1,145 @@
+---
+title: Slots Survivors — UML Class Diagram
+---
+classDiagram
+    direction LR
+
+    class main {
+        <<module>>
+        +claim_upgrade(game: SlotGame, upgrade_id: str) None
+        +handle_action(game: SlotGame, ui: UI, action) bool
+        +main() None
+    }
+
+    class SlotGame {
+        +State: str
+        +PlayerStats: dict
+        +OwnedUpgrades: set~str~
+        +__init__()
+        +Reset() None
+        +SetTarget() None
+        +PullLever(Points: int) None
+        +CheckSurvival() None
+        +HasInsurance() bool
+        +NextRound() None
+    }
+
+    class PlayerStats {
+        <<dict>>
+        Round: int
+        Pulls Allowed: int
+        Pulls Left: int
+        Round Points: int
+        Total Points: int
+        Target Score: int
+    }
+
+    class slot_machine {
+        <<module>>
+        +symbol_stats: dict
+        +WILD: str
+        +WILD_WEIGHT: int
+        +MATCH_MULTIPLIERS: dict
+        +spin_reels(num_reels, stats, rng) list~str~
+        +score_spin(results, multipliers, stats) int
+        +stats_for_run(owned, cherry_bonus, diamond_bonus) tuple
+        +upgrade_effects(owned, cherry_bonus, diamond_bonus) tuple
+        +explain_spin(results, owned_upgrades) dict
+        +play_spin(owned_upgrades, rng) tuple
+    }
+
+    class upgrades {
+        <<module>>
+        +CHEST_SIZE: int = 3
+        +RARITY_WEIGHTS: dict
+        +LEGENDARY_CHANCE: float = 0.03
+        +UPGRADES: dict~str, Upgrade~
+        +is_available(upgrade_id, owned) bool
+        +available_upgrades(owned) list~Upgrade~
+        +odds_among(upgrades) dict
+        +chest_odds(owned) dict
+        +roll_chest(owned, rng) list~Upgrade~
+    }
+
+    class Upgrade {
+        <<dict>>
+        id: str
+        name: str
+        rarity: str
+        description: str
+        requires: list~str~
+    }
+
+    class UI {
+        +surface: Surface
+        +current_screen: str
+        +spin_result: list~str~
+        +player_stats: dict
+        +chest: Chest
+        +reel_spin: ReelSpin
+        +score_breakdown: dict
+        +insurance: bool
+        +pending_player_stats: dict
+        +pending_screen: str
+        +sounds: dict
+        +get_time: callable
+        +__init__(surface, start_screen)
+        +set_screen(screen_name) None
+        +sync_with_game_state(game_state) None
+        +set_spin_result(results) None
+        +start_spin(results, breakdown) None
+        +is_spinning() bool
+        +finish_spin() None
+        +set_player_stats(player_stats) None
+        +set_insurance(has_insurance) None
+        +set_chest(offers, contents) None
+        +open_chest() None
+        +chest_revealed() bool
+        +clickables() list
+        +handle_event(event) action
+        +action_for_key(key) action
+        +draw() None
+        +draw_title() / draw_playing() / draw_upgrade() / draw_game_over()
+        +draw_*() helpers for HUD, reels, lever, chest, breakdown
+    }
+
+    class ReelSpin {
+        +start_ms: int
+        +plans: list~tuple~
+        +strips: list~list~
+        +duration: float
+        +sound_started: bool
+        +__init__(old_symbols, new_symbols, start_ms)
+        +elapsed(now_ms) float
+        +reel_is_moving(reel, t) bool
+        +reel_motion(reel, t) tuple
+    }
+
+    class Chest {
+        +offers: list~Upgrade~
+        +landing: float
+        +distance: float
+        +duration: float
+        +first_offer: int
+        +cards: list~Upgrade~
+        +opened_ms: int
+        +__init__(offers, contents, rng)
+        +offer_indices() list~int~
+        +marker_offsets() list~float~
+        +position(t) float
+    }
+
+    main ..> SlotGame : creates / updates
+    main ..> UI : creates / feeds state
+    main ..> slot_machine : play_spin, explain_spin
+    main ..> upgrades : roll_chest, available_upgrades
+
+    SlotGame *-- "1" PlayerStats : PlayerStats
+    SlotGame o-- "0..*" Upgrade : OwnedUpgrades (ids)
+
+    UI *-- "0..1" ReelSpin : reel_spin
+    UI *-- "0..1" Chest : chest
+    Chest o-- "0..3" Upgrade : offers
+
+    upgrades *-- "10" Upgrade : UPGRADES
+    slot_machine ..> upgrades : reads UPGRADES
