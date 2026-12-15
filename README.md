@@ -5,6 +5,8 @@ Pull the lever, score points from your rolls, and hit the quota before you run o
 
 There is no betting. It's just you, the machine, and a quota that keeps going up.
 
+Video demo: https://youtu.be/_4LyhSBb59Y
+
 ## Tech Stack
 - **Python 3**: game logic
 - **pygame**: rendering and input

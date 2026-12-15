@@ -117,6 +117,7 @@ Multipliers on the same symbol stack: Lucky Sevens on a Wild standing in for a s
 | `score_spin(results, multipliers=None, stats=None)` | spin result, multipliers, symbol stats | points (int) |
 | `stats_for_run(owned)` | set of owned upgrade ids | `(stats, multipliers)` with upgrades applied |
 | `play_spin(owned_upgrades=(), rng=None)` | set of owned upgrade ids | `(results, points)`: **the main loop should call this** |
+| `explain_spin(results, owned_upgrades=())` | spin result, set of owned upgrade ids | `{"total": points, "groups": [...]}`: one group per symbol (Wilds join the symbol they stand in for) with its reels, points per symbol, pair/triple bonus and the upgrades that changed it. `total` always equals the spin's real score. The UI shows it under the machine |
 
 ### `src/game_state.py` (Member 4)
 
@@ -152,7 +153,7 @@ After each round they survive, the player opens a chest holding up to `CHEST_SIZ
 | `UI.sync_with_game_state(state)` | Shows the screen that matches a `SlotGame.State` value |
 | `UI.set_screen(name)` | Shows a screen by name (`"title"`, `"playing"`, `"upgrade"`, `"game_over"`) |
 | `UI.set_spin_result(results)` | Shows a spin result (list of 3 symbol names) on the reels right away |
-| `UI.start_spin(results)` | Animates the lever being pulled, then spins the reels (with a payout jingle that starts as they do) and lands them on a spin result. **Call this when the lever is pulled.** Until the reels stop, pulls are ignored and `set_player_stats` / `sync_with_game_state` are held back so the result isn't given away; on a round's last pull the screen changes a moment after the reels stop |
+| `UI.start_spin(results, breakdown=None)` | Animates the lever being pulled, then spins the reels (with a payout jingle that starts as they do) and lands them on a spin result. **Call this when the lever is pulled.** Until the reels stop, pulls are ignored and `set_player_stats` / `sync_with_game_state` are held back so the result isn't given away; on a round's last pull the screen changes a moment after the reels stop. With a `breakdown` from `explain_spin`, the score is explained line by line under the machine once the reels stop (the reels flash as their line appears, and the total pops up over the quota bar), and the last pull of a round waits until it's been read |
 | `UI.is_spinning()` | `True` from `start_spin` until the reels stop (and the result has been shown) |
 | `UI.set_player_stats(stats)` | Shows a `SlotGame.PlayerStats` dictionary in the HUD. Raises `ValueError` if a key is missing |
 | `LEVER_RECT` | The lever's clickable area (a module constant, not on `UI`) |
@@ -177,19 +178,20 @@ Opening the chest (clicking it, or Enter / Space) is handled inside the UI and n
 
 The names are also constants in `src/ui.py` (`START_ACTION`, `PULL_ACTION`, `CLAIM_UPGRADE_ACTION`, …).
 
-`python -m src.ui` runs a playable demo that wires these actions to the real `SlotGame`, `play_spin` and upgrades. It can be used as a starting point for the T5.1 main loop.
+`main.py` wires these actions to the real `SlotGame`, `play_spin` and upgrades (T5.1). Start the game with `python main.py`.
 
 ---
 
-## How It Fits Together (T5.1 sketch)
+## How It Fits Together (T5.1, see `main.py`)
 
 ```python
 game = SlotGame()
 
 # player pulls the lever while State == "In Round"
 results, points = play_spin(game.OwnedUpgrades)
+breakdown = explain_spin(results, game.OwnedUpgrades)
 game.PullLever(points)
-ui.start_spin(results)   # HUD and screen catch up when the reels stop
+ui.start_spin(results, breakdown)   # HUD and screen catch up when the reels stop, then the score is explained
 
 # State became "Pick Upgrade": fill the chest
 ui.set_chest(roll_chest(game.OwnedUpgrades), available_upgrades(game.OwnedUpgrades))

@@ -13,7 +13,7 @@
 #   - handle_event(event) turns a pygame event into an action such as "pull"
 #     or ("claim_upgrade", "extra_pull"), and the main loop decides what to do.
 #
-# Try it on its own with:  python -m src.ui
+# main.py runs the game loop that drives it:  python main.py
 
 import math
 import random
@@ -404,6 +404,68 @@ SPIN_SOUND_PATH = Path(__file__).resolve().parent.parent / "docs" / "Sound effec
 REEL_DRUM_RADIUS = 80      # pixels: a smaller drum curves more
 REEL_SHADE = 0.55          # how dark the top and bottom of a spinning reel get (0 to 1)
 MOTION_BLUR_TIME = 1 / 100 # how much movement is smeared into one frame
+
+# ---------------------------------------------------------------------------
+# Score breakdown
+#
+# Once the reels stop, the lines under the machine explain the score, one
+# line per different symbol (see slot_machine.explain_spin), e.g.
+#   [7][7][7]  50 x 3  x3 triple  x2 Lucky Sevens  = 900
+# Each line slides in after the one above it and flashes the reels it's
+# about, then the total pops up over the quota bar.
+# ---------------------------------------------------------------------------
+
+BREAKDOWN_TOP = MACHINE_RECT.bottom + 8
+BREAKDOWN_LINE_HEIGHT = 22
+BREAKDOWN_ICON_SIZE = 22
+BREAKDOWN_FIRST_LINE = 0.1    # seconds after the reels stop
+BREAKDOWN_LINE_GAP = 0.35     # between one line and the next
+BREAKDOWN_SLIDE_TIME = 0.2    # each line slides and fades in this long
+BREAKDOWN_FLASH_TIME = 0.45   # how long a line's reels flash
+BREAKDOWN_READ_TIME = 1.0     # on a round's last pull, time to read the total before the screen changes
+TOTAL_POP_TIME = 1.4          # the "+points" over the quota bar rises and fades this long
+MATCH_NAMES = {2: "pair", 3: "triple"}
+
+# What each part of a breakdown line is colored by
+BREAKDOWN_COLORS = {
+    "base": TEXT_COLOR,
+    "match": SUCCESS_COLOR,
+    "upgrade": ACCENT_COLOR,
+    "total": TEXT_COLOR,
+    "note": HINT_COLOR,
+}
+
+
+def breakdown_line_parts(group):
+    """The text of one breakdown line, as (text, kind) pieces; kind picks the color.
+
+    group is one of the groups from slot_machine.explain_spin.
+    """
+    parts = [(str(group["score"]), "base")]
+    if group["score_upgrades"]:
+        parts.append((f" ({', '.join(group['score_upgrades'])})", "upgrade"))
+    if group["count"] > 1:
+        parts.append((f" \u00d7 {group['count']}", "base"))
+    if group["match"] > 1:
+        parts.append((f"  \u00d7{group['match']} {MATCH_NAMES.get(group['count'], 'match')}", "match"))
+    for name, amount in group["multipliers"]:
+        parts.append((f"  \u00d7{amount} {name}", "upgrade"))
+    if len(parts) > 1:
+        parts.append((f"  = {group['points']}", "total"))   # a lone symbol's points need no sum
+    if group["wild_reels"]:
+        label = SYMBOL_STYLE.get(group["symbol"], {}).get("label", str(group["symbol"]).upper()).title()
+        parts.append((f"  (Wild = {label})", "note"))
+    return parts
+
+
+def breakdown_line_times(num_lines):
+    """When each breakdown line appears, in seconds after the reels stop."""
+    return [BREAKDOWN_FIRST_LINE + i * BREAKDOWN_LINE_GAP for i in range(num_lines)]
+
+
+def breakdown_total_time(num_lines):
+    """When the total pops up, in seconds after the reels stop."""
+    return BREAKDOWN_FIRST_LINE + num_lines * BREAKDOWN_LINE_GAP
 
 
 def reel_brake_plan(reel_index):
@@ -894,7 +956,15 @@ class UI:
         self.pending_player_stats = None
         self.pending_screen = None
         self.pending_insurance = None
-        self.get_time = pygame.time.get_ticks   # milliseconds; tests swap in a fake clock
+        self.get_time = pygame.time.get_ticks
+
+        # How the last spin scored (from slot_machine.explain_spin), shown under
+        # the machine once the reels stop at breakdown_ms; None when there's nothing to explain
+        self.score_breakdown = None
+        self.breakdown_ms = None
+        self.breakdown_font = pygame.font.Font(None, 22)
+        self.breakdown_symbol_font = pygame.font.Font(None, 26)
+        self.total_pop_font = pygame.font.Font(None, 40)   # milliseconds; tests swap in a fake clock
 
         # Whether the player has insurance (the badge beside the machine), and when that last changed
         self.insurance = False
@@ -919,6 +989,8 @@ class UI:
         """Switch to another screen. Raises ValueError for an unknown name."""
         if screen_name not in SCREENS:
             raise ValueError(f"Unknown screen: {screen_name!r}")
+        if screen_name != self.current_screen:
+            self.score_breakdown = None   # a new round starts without the last spin's explanation
         self.current_screen = screen_name
 
     def sync_with_game_state(self, game_state):
@@ -943,18 +1015,30 @@ class UI:
             raise ValueError(f"A spin result needs {NUM_REELS} symbols, got {len(results)}")
         self.finish_spin()
         self.spin_result = list(results)
+        self.score_breakdown = None
 
-    def start_spin(self, results):
+    def start_spin(self, results, breakdown=None):
         """Spin the reels and land them on a spin result (a list of NUM_REELS symbol names).
 
         Call this when the lever is pulled. Until the reels stop, pulls are
         ignored and set_player_stats() / sync_with_game_state() are held back.
+        breakdown (from slot_machine.explain_spin) explains the score once
+        the reels stop; without one, no explanation is shown.
         """
         if len(results) != NUM_REELS:
             raise ValueError(f"A spin result needs {NUM_REELS} symbols, got {len(results)}")
         self.finish_spin()
         self.reel_spin = ReelSpin(self.spin_result, results, self.get_time())
         self.spin_result = list(results)
+        self.score_breakdown = breakdown
+        self.breakdown_ms = self.reel_spin.start_ms + self.reel_spin.duration * 1000
+
+    def result_hold_time(self):
+        """How long the result stays up after the last pull of a round, so the player can read it."""
+        if not self.score_breakdown:
+            return RESULT_HOLD_TIME
+        lines = len(self.score_breakdown["groups"])
+        return max(RESULT_HOLD_TIME, breakdown_total_time(lines) + BREAKDOWN_READ_TIME)
 
     def is_spinning(self):
         """True from start_spin() until the reels stop.
@@ -976,7 +1060,7 @@ class UI:
             self.show_insurance(self.pending_insurance)
             self.pending_insurance = None
         changing_screen = self.pending_screen not in (None, self.current_screen)
-        if changing_screen and t < self.reel_spin.duration + RESULT_HOLD_TIME:
+        if changing_screen and t < self.reel_spin.duration + self.result_hold_time():
             return True
         self.finish_spin()
         return False
@@ -1242,7 +1326,8 @@ class UI:
         self.draw_machine()
         self.draw_hud()
         self.draw_insurance_badge()
-        if self.player_stats["Pulls Left"] > 0 and not self.is_spinning():
+        self.draw_score_breakdown()
+        if self.player_stats["Pulls Left"] > 0 and not self.is_spinning() and not self.score_breakdown:
             center_x = self.surface.get_width() // 2
             self.draw_text("Click the lever or press SPACE to pull", self.label_font, HINT_COLOR, (center_x, 560))
 
@@ -1317,6 +1402,88 @@ class UI:
                            (QUOTA_BAR_RECT.centerx + dx, QUOTA_BAR_RECT.centery + dy))
         self.draw_text(text, self.body_font, TEXT_COLOR, QUOTA_BAR_RECT.center)
 
+    # ----- score breakdown --------------------------------------------------
+
+    def breakdown_time(self):
+        """Seconds since the reels stopped on the explained spin, or None before that."""
+        if not self.score_breakdown or self.breakdown_ms is None:
+            return None
+        t = (self.get_time() - self.breakdown_ms) / 1000
+        return t if t >= 0 else None
+
+    def draw_score_breakdown(self):
+        """Explain the last spin's score under the machine, one line at a time, then pop up the total."""
+        t = self.breakdown_time()
+        if t is None:
+            return
+        groups = self.score_breakdown["groups"]
+        center_x = self.surface.get_width() // 2
+        for i, (group, shown_at) in enumerate(zip(groups, breakdown_line_times(len(groups)))):
+            since = t - shown_at
+            if since < 0:
+                break
+            u = min(1.0, since / BREAKDOWN_SLIDE_TIME)
+            ease = 1 - (1 - u) ** 3
+            line = self.render_breakdown_line(group)
+            line.set_alpha(round(255 * ease))
+            y = BREAKDOWN_TOP + i * BREAKDOWN_LINE_HEIGHT + BREAKDOWN_LINE_HEIGHT // 2
+            self.surface.blit(line, line.get_rect(center=(center_x - round(16 * (1 - ease)), y)))
+
+        # The total rises out of the quota bar and fades
+        since = t - breakdown_total_time(len(groups))
+        if 0 <= since < TOTAL_POP_TIME:
+            u = since / TOTAL_POP_TIME
+            scale = 1 + 0.35 * math.exp(-since / 0.08) if since < 0.25 else 1.0
+            label = self.total_pop_font.render(f"+{self.score_breakdown['total']}", True, ACCENT_COLOR)
+            outline = self.total_pop_font.render(f"+{self.score_breakdown['total']}", True, REEL_WINDOW_COLOR)
+            pop = pygame.Surface((label.get_width() + 4, label.get_height() + 4), pygame.SRCALPHA)
+            for dx, dy in ((0, 2), (2, 0), (4, 2), (2, 4)):
+                pop.blit(outline, (dx, dy))
+            pop.blit(label, (2, 2))
+            if scale != 1:
+                pop = pygame.transform.smoothscale(pop, (round(pop.get_width() * scale), round(pop.get_height() * scale)))
+            pop.set_alpha(round(255 * min(1.0, 3 * (1 - u))))
+            y = QUOTA_BAR_RECT.top - 14 - round(24 * (1 - (1 - u) ** 2))
+            self.surface.blit(pop, pop.get_rect(center=(QUOTA_BAR_RECT.centerx, y)))
+
+    def render_breakdown_line(self, group):
+        """One breakdown line on its own surface: the group's symbols, then its colored math."""
+        icon = BREAKDOWN_ICON_SIZE
+        pieces = [self.breakdown_font.render(text, True, BREAKDOWN_COLORS[kind]) for text, kind in breakdown_line_parts(group)]
+        icons_width = group["count"] * (icon + 2) + 8
+        width = icons_width + sum(piece.get_width() for piece in pieces)
+        line = pygame.Surface((width, BREAKDOWN_LINE_HEIGHT), pygame.SRCALPHA)
+        for n, reel in enumerate(group["reels"]):
+            symbol = WILD_SYMBOL if reel in group["wild_reels"] else group["symbol"]
+            style = SYMBOL_STYLE.get(symbol)
+            draw_shape = style["draw"] if style else draw_unknown_symbol
+            draw_shape(line, pygame.Rect(n * (icon + 2), (BREAKDOWN_LINE_HEIGHT - icon) // 2, icon, icon),
+                       self.breakdown_symbol_font)
+        x = icons_width
+        for piece in pieces:
+            line.blit(piece, (x, (BREAKDOWN_LINE_HEIGHT - piece.get_height()) // 2 + 1))
+            x += piece.get_width()
+        return line
+
+    def draw_reel_flashes(self):
+        """As each breakdown line appears, flash a frame around the reels it's about."""
+        t = self.breakdown_time()
+        if t is None:
+            return
+        groups = self.score_breakdown["groups"]
+        rects = reel_rects(len(self.spin_result))
+        for group, shown_at in zip(groups, breakdown_line_times(len(groups))):
+            since = t - shown_at
+            if not 0 <= since < BREAKDOWN_FLASH_TIME:
+                continue
+            fade = 1 - since / BREAKDOWN_FLASH_TIME
+            color = SUCCESS_COLOR if group["count"] > 1 else ACCENT_COLOR
+            for reel in group["reels"]:
+                frame = rects[reel].inflate(14, 14)
+                glow = pygame.Surface(frame.size, pygame.SRCALPHA)
+                pygame.draw.rect(glow, (*color, round(255 * fade)), glow.get_rect(), 4, border_radius=14)
+                self.surface.blit(glow, frame)
+
     # ----- slot machine (T3.2) ----------------------------------------------
 
     def draw_machine(self):
@@ -1357,6 +1524,7 @@ class UI:
             else:
                 pygame.draw.rect(self.surface, REEL_FACE_COLOR, rect, border_radius=10)
                 self.draw_symbol(symbol, rect)
+        self.draw_reel_flashes()
 
     def draw_spinning_reel(self, rect, strip, position, speed):
         """Draw a reel in motion: its symbols blurred by speed and curved like a drum.
@@ -1629,61 +1797,3 @@ class UI:
                        self.body_font, HINT_COLOR, (center_x, 305))
         self.draw_buttons()
         self.draw_text("Press Enter to restart or Esc to quit", self.label_font, HINT_COLOR, (center_x, 550))
-
-
-def run_demo():
-    """Play a whole run using the real game state, slot machine and upgrades.
-
-    This also shows how the main loop (T5.1) can use the UI.
-    """
-    from src.game_state import SlotGame
-    from src.slot_machine import play_spin
-    from src.upgrades import available_upgrades, roll_chest
-
-    window = create_window()
-    ui = UI(window)
-    clock = pygame.time.Clock()
-    game = SlotGame()
-    running = True
-
-    while running:
-        for event in pygame.event.get():
-            action = ui.handle_event(event)
-
-            if action == QUIT_ACTION:
-                running = False
-
-            elif action in (START_ACTION, RESTART_ACTION):
-                game.Reset()
-                ui.set_spin_result(PLACEHOLDER_SPIN_RESULT)
-
-            elif action == PULL_ACTION and game.State == "In Round":
-                results, points = play_spin(game.OwnedUpgrades)
-                game.PullLever(points)
-                ui.start_spin(results)  # the HUD and screen catch up when the reels stop
-                if game.State == "Pick Upgrade":
-                    # Round survived: fill the chest the player will open and pick from
-                    ui.set_chest(roll_chest(game.OwnedUpgrades), available_upgrades(game.OwnedUpgrades))
-
-            elif isinstance(action, tuple) and action[0] == CLAIM_UPGRADE_ACTION:
-                upgrade_id = action[1]
-                game.OwnedUpgrades.add(upgrade_id)
-                if upgrade_id == "extra_pull":
-                    game.PlayerStats["Pulls Allowed"] += 1
-                game.NextRound()
-
-            elif action == CONTINUE_ACTION:
-                game.NextRound()
-
-        ui.set_player_stats(game.PlayerStats)
-        ui.set_insurance(game.HasInsurance())
-        ui.sync_with_game_state(game.State)
-        ui.draw()
-        pygame.display.flip()
-        clock.tick(FPS)
-
-    pygame.quit()
-
-
-if __name__ == "__main__":
-    run_demo()
